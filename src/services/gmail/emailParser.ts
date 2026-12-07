@@ -27,6 +27,9 @@ const determineTransactionType = (subject: string, body: string): 'debit' | 'cre
     if (/\b(refund|refunded|reversal|reversed)\b/.test(combinedText) && !/\b(debited|spent|withdrawn|purchase)\b/.test(combinedText)) return 'refund';
 
     const debitKeywords = ['debited', 'deducted', 'paid', 'spent', 'withdrawn', 'purchase', 'payment'];
+    // "has a credit by NEFT" (SBI); "credit card" stays out
+    if (/\b(?:a|has a)\s+credit\s+(?:by|of)\b/.test(combinedText) && !/\bdebit/.test(combinedText)) return 'credit';
+
     const creditKeywords = ['credited', 'deposited', 'received', 'refund', 'cashback', 'reward'];
 
     const hasDebit = debitKeywords.some(keyword => combinedText.includes(keyword));
@@ -44,6 +47,7 @@ const FALLBACK_MERCHANT_PATTERNS = [
     /\b(?:to|at)\s+(?:VPA\s+)?([A-Za-z0-9._-]+)@[A-Za-z]+/i, // UPI id: "to VPA zomato@ybl", "to swiggy@icici"
     /UPI\/P2[AM]\/\d+\/([^/\s]+)/i, // Axis: "UPI/P2M/123456/SWIGGY"
     /;\s*([A-Za-z0-9 .&'-]+?)\s+credited/i, // ICICI: "on 23-Oct-26; SWIGGY credited"
+    /\b(?:debit|credit)\s+by\s+([A-Za-z][A-Za-z0-9 .&'-]*?)(?=\s+(?:of|on|for)\b|[,;.]|$)/i, // SBI: "has a debit by NACH of Rs …"
     /\btowards\s+([A-Za-z][A-Za-z0-9 .&'-]*?)(?=\s+(?:on|via|ref|upi)\b|[,;]|\.(?:\s|$)|$)/i, // "towards SIP", "towards NACH ICCL"
     /\bfor\s+(?!rs\b|rs\.|inr\b|₹)([A-Za-z][A-Za-z0-9 .&'-]*?)(?=\s+(?:on|via|ref|upi|using)\b|[,;]|\.(?:\s|$)|$)/i, // "debited for swiggy"
     // Card/UPI names with symbols the bank patterns reject: "At ..KHT MOTORS MAHAD_ On", "at\nCAS*INNOVAT."
@@ -74,7 +78,7 @@ export const isUpcomingDebit = (text: string): boolean => {
 
 /** "A/c XX1234", "Card ending 1234", "a/c no. ****1234" → "1234". ICICI masks all but 3: "Acct XX234" → "234". */
 export const extractAccountLast4 = (text: string): string | undefined =>
-    text.match(/\b(?:a\/c|acct|account|card)(?:\s*(?:no\.?|number|ending(?:\s+(?:in|with))?))?[\s:.-]*(?:[x*]+|\.\.+)?\s*(\d{4})\b/i)?.[1]
+    text.match(/\b(?:a\/c|acct|account|card)(?:\s*(?:no\.?|number|ending(?:\s+(?:in|with))?))?[\s:.-]*(?:[x*]+\d*?|\.\.+)?\s*(\d{4})\b/i)?.[1]
     ?? text.match(/\b(?:a\/c|acct|account)\s*(?:no\.?\s*)?[x*]+(\d{3})\b/i)?.[1]
     // "ac xx222" without the slash: only with a mask, so "AC repair 1500" does not match
     ?? text.match(/\bac\s*(?:no\.?\s*)?[x*]+(\d{3,4})\b/i)?.[1];

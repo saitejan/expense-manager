@@ -531,3 +531,7 @@ assert.ok(preDebit?.upcoming && preDebit.selected === false);
 const acNotice = smsParse('Pre-debit: Rs.500 will be debited from ac xx222 on 10-12-2026 towards sip');
 assert.deepEqual([acNotice?.description, acNotice?.accountLast4, acNotice?.upcoming], ['sip', '222', true]);
 assert.equal(extractAccountLast4('AC repair 1500 paid'), undefined);
+// SBI "has a debit by NACH" with a long masked account and the balance
+const sbiNach = smsParse('Dear Customer, Your A/C XXXXX105560 has a debit by NACH of Rs 10,000.00 on 07/12/26. Avl Bal Rs 2,04,692.89. Download YONO - SBI');
+assert.deepEqual([sbiNach?.amount, sbiNach?.description, sbiNach?.accountLast4, sbiNach?.balanceAfter, sbiNach?.transactionType], [10000, 'NACH', '5560', 204692.89, 'debit']);
+assert.equal(smsParse('Dear Customer, Your A/C XXXXX105560 has a credit by NEFT of Rs 5,000.00 on 07/12/26. Avl Bal Rs 2,09,692.89 -SBI')?.transactionType, 'credit');

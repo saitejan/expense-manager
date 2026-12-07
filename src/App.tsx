@@ -899,6 +899,14 @@ const App = () => {
         });
       }
 
+      // An unticked alert still reports the bank balance ("Avl Bal"), e.g. a NACH debit you don't track as an expense
+      const chosen = new Set(selectedTransactions.map(t => t.emailId));
+      for (const t of reviewed) {
+        if (chosen.has(t.emailId) || t.upcoming || t.balanceAfter === undefined || !t.accountId) continue;
+        const date = new Date(t.timestamp);
+        balances.push({ accountId: t.accountId, balance: t.balanceAfter, currency: t.currency, dateStr: date.toLocaleDateString('en-CA'), timeStr: date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) });
+      }
+
       applyBalances(balances);
 
       // "Shanthi" renamed to "Maid salary" comes in pre-named next time
