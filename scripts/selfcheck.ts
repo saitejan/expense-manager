@@ -527,3 +527,7 @@ assert.ok(!isUpcomingDebit('Rs.5000.00 debited from A/c XX1234 on 10-12-26 towar
 assert.ok(!isUpcomingDebit('Thank you for the payment of Rs 24,000 towards policy 123456. Next premium due date 15/12/2027.'));
 const preDebit = smsParse('Pre-debit Notification: Rs.5000.00 will be debited from your A/c XX1234 on 10-12-26 towards SIP');
 assert.ok(preDebit?.upcoming && preDebit.selected === false);
+// "ac xx222" (no slash): the account, not the payee; the payee follows "towards"
+const acNotice = smsParse('Pre-debit: Rs.500 will be debited from ac xx222 on 10-12-2026 towards sip');
+assert.deepEqual([acNotice?.description, acNotice?.accountLast4, acNotice?.upcoming], ['sip', '222', true]);
+assert.equal(extractAccountLast4('AC repair 1500 paid'), undefined);
