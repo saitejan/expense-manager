@@ -16,5 +16,12 @@ export const CSV_HEADERS = [
   'timeStr',
   'syncStatus',
   'type',
-  'tripId'
+  'tripId',
+  'accountId',
+  'toAccountId',
+  'note',
+  'splits',
+  'accountHint',
+  'person',
+  'personAmount'
 ] as const;

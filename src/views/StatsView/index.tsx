@@ -12,6 +12,9 @@ import { ExpenseTrendChart } from '../../components/charts/ExpenseTrendChart';
 import { CategoryBreakdown } from '../../components/charts/CategoryBreakdown';
 import { DescriptionAnalysis } from '../../components/charts/DescriptionAnalysis';
 import type { ChartType, TimeView } from '../../components/charts/ExpenseTrendChart';
+import { spendSign, spendFactor, spendParts, hasTag } from '../../utils/money';
+import { monthSummary, spendCalendar } from '../../utils/summary';
+import { addMonths } from '../../utils/recurring';
 
 interface StatsViewProps {
   filterYear: number;
@@ -22,6 +25,7 @@ interface StatsViewProps {
   filteredExpenses: Expense[];
   monthlyTotal: number;
   monthlyIncome: number;
+  monthlyInvested: number;
   prevMonthTotal: number;
   filterDateString: string;
   availableYears: number[];
@@ -37,7 +41,16 @@ interface StatsViewProps {
   exchangeRates: ExchangeRates | null;
   trips: Record<string, Trip>;
   onViewReceipt: (id: string) => void;
+  /** netWorth.history and its currency, for the month summary */
+  netWorthHistory?: Record<string, number>;
+  netWorthCurrency?: string;
+  /** Opens the transaction list filtered to one day (YYYY-MM-DD) */
+  onPickDay: (date: string) => void;
 }
+
+const WEEKDAYS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+/** Calendar shades by bucket. Indigo 50-300 are remapped for dark mode; 500 is mid-tone in both. */
+const DAY_CLASS = ['bg-white text-gray-500', 'bg-indigo-50 text-gray-800', 'bg-indigo-100 text-gray-800', 'bg-indigo-200 text-gray-800', 'bg-indigo-300 text-gray-900', 'bg-indigo-500 text-white'];
 
 /**
  * Financial overview with yearly grid, monthly transaction details, and trend charts
@@ -50,6 +63,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
   filteredExpenses,
   monthlyTotal,
   monthlyIncome,
+  monthlyInvested,
   prevMonthTotal,
   filterDateString,
   availableYears,
@@ -65,6 +79,9 @@ export const StatsView: React.FC<StatsViewProps> = ({
   exchangeRates,
   trips,
   onViewReceipt,
+  netWorthHistory,
+  netWorthCurrency,
+  onPickDay,
 }) => {
   const [viewMode, setViewMode] = useState<'grid' | 'chart'>('grid');
   const [timeView, setTimeView] = useState<TimeView>('monthly');
@@ -80,8 +97,10 @@ export const StatsView: React.FC<StatsViewProps> = ({
     setFilterMonth(monthIndex);
   };
 
-  // Helper function to get amount in user's currency
-  const getAmountInCurrency = (expense: Expense): number => {
+  // Amount in the user's currency that counts as spending: refunds subtract, investment parts drop out
+  const getAmountInCurrency = (expense: Expense): number => spendFactor(expense) * getUnsignedAmount(expense);
+
+  const getUnsignedAmount = (expense: Expense): number => {
     if (currency === 'INR') {
       return expense.amountINR || expense.amount;
     } else if (currency === 'USD') {
@@ -106,6 +125,19 @@ export const StatsView: React.FC<StatsViewProps> = ({
       return expense.amountUSD || expense.amount;
     }
   };
+
+  const monthKey = `${filterYear}-${String(filterMonth + 1).padStart(2, '0')}`;
+  const summary = useMemo(() => {
+    const prevKey = addMonths(monthKey, -1);
+    return monthSummary([...filteredExpenses, ...allExpenses.filter(e => e.dateStr.startsWith(prevKey))], monthKey, getUnsignedAmount, netWorthHistory);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filteredExpenses, allExpenses, monthKey, netWorthHistory, currency, exchangeRates]);
+  const calendar = useMemo(() => {
+    const totals = new Map<string, number>();
+    for (const e of filteredExpenses) totals.set(e.dateStr, (totals.get(e.dateStr) || 0) + getAmountInCurrency(e));
+    return spendCalendar(monthKey, totals);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filteredExpenses, monthKey, currency, exchangeRates]);
 
   // Compute chart data based on time view
   const chartData = useMemo(() => {
@@ -182,7 +214,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
       ? allExpenses
       : timeView === 'monthly'
         ? allExpenses.filter(e => e.timestamp.getFullYear() === filterYear)
-        : filteredExpenses;
+        : filteredExpenses.filter(e => spendFactor(e) !== 0); // the month list also holds income and transfers
   }, [allExpenses, filterYear, timeView, filteredExpenses]);
 
   // Compute category breakdown data with enriched metrics
@@ -190,12 +222,14 @@ export const StatsView: React.FC<StatsViewProps> = ({
     const categoryTotals: Record<string, { amount: number; count: number }> = {};
 
     scopedExpenses.forEach(expense => {
-      const tag = expense.tag;
-      if (!categoryTotals[tag]) {
-        categoryTotals[tag] = { amount: 0, count: 0 };
+      const amount = spendSign(expense) * getUnsignedAmount(expense);
+      for (const [tag, share] of spendParts(expense)) {
+        if (!categoryTotals[tag]) {
+          categoryTotals[tag] = { amount: 0, count: 0 };
+        }
+        categoryTotals[tag].amount += amount * share;
+        categoryTotals[tag].count += 1;
       }
-      categoryTotals[tag].amount += getAmountInCurrency(expense);
-      categoryTotals[tag].count += 1;
     });
 
     const grandTotal = Object.values(categoryTotals).reduce((s, v) => s + v.amount, 0);
@@ -214,7 +248,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
   // Filtered expenses for selected category drill-down
   const categoryFilteredExpenses = useMemo(() => {
     if (!selectedCategory) return [];
-    return scopedExpenses.filter(e => e.tag === selectedCategory);
+    return scopedExpenses.filter(e => hasTag(e, selectedCategory));
   }, [selectedCategory, scopedExpenses]);
 
   return (
@@ -496,8 +530,8 @@ export const StatsView: React.FC<StatsViewProps> = ({
                 </p>
               );
             })()}
-            {monthlyIncome > 0 && (
-              <div className="grid grid-cols-3 gap-2 text-left">
+            {(monthlyIncome > 0 || monthlyInvested > 0) && (
+              <div className={`grid ${monthlyInvested > 0 ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'} gap-2 text-left`}>
                 <div className="p-2 bg-green-50 rounded-lg">
                   <p className="text-gray-500">Income</p>
                   <p className="text-sm font-bold text-green-700">{formatAmount(monthlyIncome, currency)}</p>
@@ -506,16 +540,76 @@ export const StatsView: React.FC<StatsViewProps> = ({
                   <p className="text-gray-500">Spent</p>
                   <p className="text-sm font-bold text-red-700">{formatAmount(monthlyTotal, currency)}</p>
                 </div>
+                {monthlyInvested > 0 && (
+                  <div className="p-2 bg-teal-50 rounded-lg">
+                    <p className="text-gray-500">Invested</p>
+                    <p className="text-sm font-bold text-teal-700">{formatAmount(monthlyInvested, currency)}</p>
+                  </div>
+                )}
+                {/* Saved = income not spent; investments count as saved */}
                 <div className="p-2 bg-indigo-50 rounded-lg">
                   <p className="text-gray-500">Saved</p>
                   <p className={`text-sm font-bold ${monthlyIncome - monthlyTotal >= 0 ? 'text-indigo-700' : 'text-red-700'}`}>
                     {formatAmount(monthlyIncome - monthlyTotal, currency)}
                   </p>
-                  <p className="text-gray-500">{(((monthlyIncome - monthlyTotal) / monthlyIncome) * 100).toFixed(0)}% of income</p>
+                  {monthlyIncome > 0 && <p className="text-gray-500">{(((monthlyIncome - monthlyTotal) / monthlyIncome) * 100).toFixed(0)}% of income</p>}
                 </div>
               </div>
             )}
           </div>
+
+          {/* Month summary */}
+          <section className="mb-6 p-4 border border-gray-200 rounded-xl text-sm" aria-label={`${filterDateString} summary`}>
+            <h3 className="font-bold text-gray-800 mb-2">{filterDateString} summary</h3>
+            <ul className="space-y-1 text-gray-700">
+              <li>
+                Spent <span className="font-semibold text-gray-900">{formatAmount(summary.spent, currency, { whole: true })}</span>
+                {summary.change !== null && (
+                  <span className={summary.change > 0 ? 'text-red-600' : 'text-green-600'}> ({summary.change > 0 ? '+' : ''}{summary.change.toFixed(0)}% vs last month)</span>
+                )}
+              </li>
+              {summary.merchants.length > 0 && (
+                <li>Top: {summary.merchants.map(m => `${m.name} ${formatAmount(m.spent, currency, { whole: true })}`).join(' · ')}</li>
+              )}
+              {summary.tagChange && (
+                <li>
+                  Biggest change: {summary.tagChange.tag}{' '}
+                  <span className={summary.tagChange.spent > summary.tagChange.prevSpent ? 'text-red-600' : 'text-green-600'}>
+                    {summary.tagChange.spent > summary.tagChange.prevSpent ? '+' : '−'}{formatAmount(Math.abs(summary.tagChange.spent - summary.tagChange.prevSpent), currency, { whole: true })}
+                  </span>
+                </li>
+              )}
+              {summary.income > 0 && (
+                <li>
+                  Left after investing <span className={`font-semibold ${summary.saved >= 0 ? 'text-indigo-700' : 'text-red-600'}`}>{formatAmount(summary.saved, currency, { whole: true })}</span>
+                  {' '}(income less spending and investments)
+                </li>
+              )}
+              {summary.netWorthChange !== null && netWorthCurrency && (
+                <li>
+                  Net worth <span className={summary.netWorthChange >= 0 ? 'text-green-600' : 'text-red-600'}>{summary.netWorthChange >= 0 ? '+' : ''}{formatAmount(summary.netWorthChange, netWorthCurrency, { whole: true })}</span>
+                </li>
+              )}
+            </ul>
+          </section>
+
+          {/* Spending calendar */}
+          <section className="mb-6" aria-label={`${filterDateString} spending calendar`}>
+            <div className="grid grid-cols-7 gap-1 text-center text-xs">
+              {WEEKDAYS.map((d, i) => <span key={i} className="text-gray-500" aria-hidden="true">{d}</span>)}
+              {calendar.map((cell, i) => cell === null ? <span key={`x${i}`} /> : (
+                <button
+                  key={cell.date}
+                  onClick={() => onPickDay(cell.date)}
+                  title={formatAmount(cell.amount, currency)}
+                  aria-label={`${cell.date}: ${formatAmount(cell.amount, currency)}. Show entries`}
+                  className={`aspect-square rounded-md border border-gray-100 ${DAY_CLASS[cell.bucket]}`}
+                >
+                  {cell.day}
+                </button>
+              ))}
+            </div>
+          </section>
 
           {/* Monthly Transaction List */}
           <h3 className="text-xl font-semibold mb-3 text-gray-700">

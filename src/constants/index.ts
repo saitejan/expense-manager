@@ -8,6 +8,7 @@ export * from './csv';
 export * from './firebase';
 export * from './currencies';
 export * from './donation';
+export * from './banks';
 
 // UI Constants
 export const PAGINATION_SIZE = 30;

@@ -3,11 +3,12 @@
  */
 
 import React, { useState } from 'react';
-import { Repeat, Trash2 } from 'lucide-react';
+import { Repeat, Trash2, Sparkles } from 'lucide-react';
 import type { RecurringRule } from '../../types';
 import { POPULAR_CURRENCIES } from '../../constants';
 import { formatAmount, showModal } from '../../utils';
 import { toMonthKey, addMonths, nextDueMonth } from '../../utils/recurring';
+import type { RecurringSuggestion } from '../../utils/subscriptions';
 
 interface RecurringSettingsProps {
   rules: RecurringRule[];
@@ -17,6 +18,9 @@ interface RecurringSettingsProps {
   onAdd: (rule: Omit<RecurringRule, 'id'>) => Promise<void>;
   onToggle: (ruleId: string, active: boolean) => Promise<void>;
   onDelete: (ruleId: string) => Promise<void>;
+  /** Payments that repeat monthly but have no rule yet */
+  suggestions: RecurringSuggestion[];
+  onDismissSuggestion: (key: string) => void;
 }
 
 const monthLabel = (monthKey: string) => {
@@ -24,7 +28,7 @@ const monthLabel = (monthKey: string) => {
   return new Date(year, month - 1).toLocaleString('en-US', { month: 'short', year: 'numeric' });
 };
 
-export const RecurringSettings: React.FC<RecurringSettingsProps> = ({ rules, isAuthenticated, currency, tags, onAdd, onToggle, onDelete }) => {
+export const RecurringSettings: React.FC<RecurringSettingsProps> = ({ rules, isAuthenticated, currency, tags, onAdd, onToggle, onDelete, suggestions, onDismissSuggestion }) => {
   const [description, setDescription] = useState('');
   const [amount, setAmount] = useState('');
   const [ruleCurrency, setRuleCurrency] = useState(currency);
@@ -78,6 +82,40 @@ export const RecurringSettings: React.FC<RecurringSettingsProps> = ({ rules, isA
         <p className="text-sm text-gray-600">Sign in to use recurring expenses.</p>
       ) : (
         <>
+          {suggestions.length > 0 && (
+            <div className="mb-4 p-3 bg-amber-50 border border-amber-200 rounded-lg">
+              <p className="text-sm font-semibold text-amber-800 flex items-center gap-1 mb-2"><Sparkles className="w-4 h-4" /> Looks like monthly payments</p>
+              <ul className="space-y-2">
+                {suggestions.slice(0, 5).map(s => (
+                  <li key={s.key} className="flex items-center gap-2 text-sm">
+                    <span className="flex-1 min-w-0 truncate text-gray-800">
+                      {s.description} · {formatAmount(s.amount, s.currency)} · day {s.dayOfMonth} · {s.months} months
+                    </span>
+                    <button
+                      onClick={() => run(() => onAdd({
+                        description: s.description,
+                        amount: s.amount,
+                        currency: s.currency,
+                        tag: s.tag,
+                        dayOfMonth: s.dayOfMonth,
+                        // Already paid this month: start next month, so the app does not log the payment twice
+                        startMonth: s.lastMonth === toMonthKey(new Date()) ? addMonths(s.lastMonth, 1) : toMonthKey(new Date()),
+                        active: true,
+                        createdAt: Date.now(),
+                      }))}
+                      className="px-2 py-1 text-xs font-semibold text-white bg-indigo-600 rounded"
+                    >
+                      Add
+                    </button>
+                    <button onClick={() => onDismissSuggestion(s.key)} className="px-2 py-1 text-xs font-medium text-gray-600" aria-label={`Dismiss ${s.description}`}>
+                      Not monthly
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           {rules.length > 0 && (
             <ul className="space-y-2 mb-4">
               {rules.map(rule => (

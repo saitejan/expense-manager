@@ -8,6 +8,7 @@ export {
     getFirebaseDatabase,
     addExpenseToFirebase,
     updateExpenseInFirebase,
+    updateExpensesInFirebase,
     deleteExpenseFromFirebase,
     syncPendingExpensesToFirebase,
     syncRestoredCsvToFirebase,

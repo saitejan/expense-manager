@@ -16,3 +16,12 @@ export const BUDGETS_KEY = 'moneytrack_budgets';
 export const TRIPS_KEY = 'moneytrack_trips';
 export const MERCHANT_ALIASES_KEY = 'moneytrack_merchant_aliases';
 export const GMAIL_PROMO_DISMISSED_KEY = 'moneytrack_gmail_promo_dismissed';
+export const ACCOUNTS_KEY = 'moneytrack_accounts';
+export const CATEGORY_RULES_KEY = 'moneytrack_category_rules';
+export const NET_WORTH_KEY = 'moneytrack_net_worth';
+/** Per device: WebAuthn credential id of the app lock */
+export const APP_LOCK_KEY = 'moneytrack_app_lock';
+export const DISMISSED_SUGGESTIONS_KEY = 'moneytrack_dismissed_recurring';
+/** Per device: last 4 digits of account suggestions the user marked "Not mine" */
+export const DISMISSED_ACCOUNTS_KEY = 'moneytrack_dismissed_accounts';
+export const DEFAULT_ACCOUNT_KEY = 'moneytrack_default_account';

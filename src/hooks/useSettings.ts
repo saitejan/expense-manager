@@ -5,14 +5,18 @@
 
 import { useState, useCallback, useEffect } from 'react';
 import type { Database } from 'firebase/database';
-import { EXPORT_URL_KEY, CURRENCY_KEY, DEFAULT_CURRENCY, CURRENCY_CODE_LENGTH, THEME_KEY, BUDGETS_KEY, TRIPS_KEY, MERCHANT_ALIASES_KEY } from '../constants';
-import { updateUserPreferences, subscribeToUserPreferences } from '../services/firebase/database';
-import type { Budgets, MerchantAlias, Trip } from '../types';
+import { EXPORT_URL_KEY, CURRENCY_KEY, DEFAULT_CURRENCY, CURRENCY_CODE_LENGTH, THEME_KEY, BUDGETS_KEY, TRIPS_KEY, MERCHANT_ALIASES_KEY, ACCOUNTS_KEY, CATEGORY_RULES_KEY, NET_WORTH_KEY, DEFAULT_ACCOUNT_KEY } from '../constants';
+import { updateUserPreferences, subscribeToUserPreferences, saveScriptToken } from '../services/firebase/database';
+import { clearAppStorage } from '../services/localStorage';
+import { SCRIPT_URL_PATTERN } from '../utils/netWorth';
+import type { Account, Budgets, CategoryRule, MerchantAlias, NetWorthSettings, Trip, UserPreferences } from '../types';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
 
 interface UseSettingsReturn {
   exportUrl: string;
+  /** Shared secret of the Apps Script (READ_TOKEN). Cloud only: never in localStorage, URLs or backups. */
+  scriptToken: string;
   currency: string;
   statsCurrency: string;
   budgets: Budgets | null;
@@ -20,7 +24,21 @@ interface UseSettingsReturn {
   smsInboxToken: string | null;
   merchantAliases: Record<string, MerchantAlias>;
   theme: ThemePreference;
-  updateExportUrl: (newUrl: string) => void;
+  accounts: Record<string, Account>;
+  defaultAccountId: string;
+  categoryRules: CategoryRule[];
+  netWorth: NetWorthSettings | null;
+  householdId: string | null;
+  updateAccounts: (accounts: Record<string, Account>) => Promise<void>;
+  updateDefaultAccountId: (id: string | null) => Promise<void>;
+  updateCategoryRules: (rules: CategoryRule[]) => Promise<void>;
+  updateNetWorth: (netWorth: NetWorthSettings | null) => Promise<void>;
+  updateHouseholdId: (id: string | null) => Promise<void>;
+  /** @throws Error when the URL is not empty and not an Apps Script web app URL */
+  updateExportUrl: (newUrl: string) => Promise<void>;
+  updateScriptToken: (token: string) => Promise<void>;
+  /** Clears this app's localStorage and the settings in memory (sign-out, app lock reset) */
+  resetSettings: () => void;
   updateCurrency: (newCurrency: string) => void;
   updateStatsCurrency: (newCurrency: string) => void;
   updateGmailSyncSettings: (settings: any) => void;
@@ -71,6 +89,12 @@ export const useSettings = ({ user, db, isAuthenticated }: UseSettingsProps): Us
   const [smsInboxToken, setSmsInboxToken] = useState<string | null>(null);
   const [merchantAliases, setMerchantAliases] = useState<Record<string, MerchantAlias>>(() => readJson(MERCHANT_ALIASES_KEY, {}));
   const [theme, setTheme] = useState<ThemePreference>(() => (localStorage.getItem(THEME_KEY) as ThemePreference) || 'system');
+  const [accounts, setAccounts] = useState<Record<string, Account>>(() => readJson(ACCOUNTS_KEY, {}));
+  const [defaultAccountId, setDefaultAccountId] = useState<string>(() => readJson(DEFAULT_ACCOUNT_KEY, null) || '');
+  const [categoryRules, setCategoryRules] = useState<CategoryRule[]>(() => readJson(CATEGORY_RULES_KEY, []));
+  const [netWorth, setNetWorth] = useState<NetWorthSettings | null>(() => readJson(NET_WORTH_KEY, null));
+  const [householdId, setHouseholdId] = useState<string | null>(null);
+  const [scriptToken, setScriptToken] = useState('');
 
   // Subscribe to Firebase preferences when authenticated
   useEffect(() => {
@@ -87,10 +111,6 @@ export const useSettings = ({ user, db, isAuthenticated }: UseSettingsProps): Us
             setCurrency(preferences.currency);
             localStorage.setItem(CURRENCY_KEY, preferences.currency);
           }
-          if (preferences.exportUrl !== undefined) {
-            setExportUrl(preferences.exportUrl);
-            localStorage.setItem(EXPORT_URL_KEY, preferences.exportUrl);
-          }
           if (preferences.statsCurrency) {
             setStatsCurrency(preferences.statsCurrency);
             localStorage.setItem('moneytrack_stats_currency', preferences.statsCurrency);
@@ -99,7 +119,17 @@ export const useSettings = ({ user, db, isAuthenticated }: UseSettingsProps): Us
             localStorage.setItem('expense_gmail_sync_settings', JSON.stringify(preferences.gmailSync));
           }
         }
-        // Cloud is the source of truth once signed in, so deletions on another device apply here too
+        // Cloud is the source of truth once signed in, so deletions on another device apply here too.
+        // A missing URL is '': this account never gets the URL of the account that used the device before.
+        const cloudUrl = preferences?.exportUrl ?? '';
+        setExportUrl(cloudUrl);
+        localStorage.setItem(EXPORT_URL_KEY, cloudUrl);
+        // Older versions kept the token in netWorth.token. Move it to scriptToken (one write).
+        const legacyToken = preferences?.netWorth?.token;
+        setScriptToken(preferences?.scriptToken || legacyToken || '');
+        if (!preferences?.scriptToken && legacyToken) {
+          saveScriptToken(db, user.uid, legacyToken).catch(error => console.error('Error moving the script token:', error));
+        }
         const cloudBudgets = preferences?.budgets ?? null;
         const cloudTrips = preferences?.trips ?? {};
         setBudgets(cloudBudgets);
@@ -110,6 +140,18 @@ export const useSettings = ({ user, db, isAuthenticated }: UseSettingsProps): Us
         localStorage.setItem(MERCHANT_ALIASES_KEY, JSON.stringify(cloudAliases));
         localStorage.setItem(BUDGETS_KEY, JSON.stringify(cloudBudgets));
         localStorage.setItem(TRIPS_KEY, JSON.stringify(cloudTrips));
+        const cloudAccounts = preferences?.accounts ?? {};
+        const cloudRules = preferences?.categoryRules ?? [];
+        const cloudNetWorth = preferences?.netWorth ?? null;
+        setAccounts(cloudAccounts);
+        setDefaultAccountId(preferences?.defaultAccountId ?? '');
+        localStorage.setItem(DEFAULT_ACCOUNT_KEY, JSON.stringify(preferences?.defaultAccountId ?? null));
+        setCategoryRules(cloudRules);
+        setNetWorth(cloudNetWorth);
+        setHouseholdId(preferences?.householdId ?? null);
+        localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(cloudAccounts));
+        localStorage.setItem(CATEGORY_RULES_KEY, JSON.stringify(cloudRules));
+        localStorage.setItem(NET_WORTH_KEY, JSON.stringify(cloudNetWorth));
       },
       (error) => {
         console.error('Error subscribing to user preferences:', error);
@@ -121,6 +163,7 @@ export const useSettings = ({ user, db, isAuthenticated }: UseSettingsProps): Us
 
   const updateExportUrl = useCallback(
     async (newUrl: string) => {
+      if (newUrl && !SCRIPT_URL_PATTERN.test(newUrl)) throw new Error('Use the Web App URL from Deploy > Manage deployments: https://script.google.com/macros/s/.../exec');
       setExportUrl(newUrl);
       localStorage.setItem(EXPORT_URL_KEY, newUrl);
 
@@ -233,6 +276,68 @@ export const useSettings = ({ user, db, isAuthenticated }: UseSettingsProps): Us
     [merchantAliases, isAuthenticated, user, db]
   );
 
+  /**
+   * Saves one preference locally and, when signed in, to Firebase.
+   * Throws on a Firebase error, so the caller can tell the user. Preferences hold data that the user typed.
+   */
+  const savePreference = useCallback(
+    async <K extends keyof UserPreferences>(key: K, value: UserPreferences[K] | null, storageKey?: string) => {
+      if (storageKey) localStorage.setItem(storageKey, JSON.stringify(value));
+      // The JSON round trip removes undefined fields. RTDB rejects undefined anywhere in the tree.
+      if (isAuthenticated && user && db) await updateUserPreferences(db, user.uid, { [key]: value === null ? null : JSON.parse(JSON.stringify(value)) });
+    },
+    [isAuthenticated, user, db]
+  );
+
+  const updateAccounts = useCallback(async (value: Record<string, Account>) => {
+    setAccounts(value);
+    await savePreference('accounts', value, ACCOUNTS_KEY);
+  }, [savePreference]);
+
+  const updateDefaultAccountId = useCallback(async (value: string | null) => {
+    setDefaultAccountId(value || '');
+    await savePreference('defaultAccountId', value, DEFAULT_ACCOUNT_KEY);
+  }, [savePreference]);
+
+  const updateCategoryRules = useCallback(async (value: CategoryRule[]) => {
+    setCategoryRules(value);
+    await savePreference('categoryRules', value, CATEGORY_RULES_KEY);
+  }, [savePreference]);
+
+  const updateNetWorth = useCallback(async (value: NetWorthSettings | null) => {
+    setNetWorth(value);
+    await savePreference('netWorth', value, NET_WORTH_KEY);
+  }, [savePreference]);
+
+  const updateHouseholdId = useCallback(async (value: string | null) => {
+    setHouseholdId(value);
+    await savePreference('householdId', value);
+  }, [savePreference]);
+
+  /** Saves the script token to the cloud and drops the old netWorth.token. Throws on a Firebase error. */
+  const updateScriptToken = useCallback(async (token: string) => {
+    if (!isAuthenticated || !user || !db) return;
+    await saveScriptToken(db, user.uid, token || null);
+    setScriptToken(token);
+  }, [isAuthenticated, user, db]);
+
+  const resetSettings = useCallback(() => {
+    clearAppStorage();
+    setExportUrl('');
+    setScriptToken('');
+    setCurrency(DEFAULT_CURRENCY);
+    setStatsCurrency(DEFAULT_CURRENCY);
+    setBudgets(null);
+    setTrips({});
+    setSmsInboxToken(null);
+    setMerchantAliases({});
+    setAccounts({});
+    setDefaultAccountId('');
+    setCategoryRules([]);
+    setNetWorth(null);
+    setHouseholdId(null);
+  }, []);
+
   // Per device on purpose: phone and laptop may want different themes
   const updateTheme = useCallback((newTheme: ThemePreference) => {
     setTheme(newTheme);
@@ -242,6 +347,7 @@ export const useSettings = ({ user, db, isAuthenticated }: UseSettingsProps): Us
 
   return {
     exportUrl,
+    scriptToken,
     currency,
     statsCurrency,
     budgets,
@@ -249,7 +355,19 @@ export const useSettings = ({ user, db, isAuthenticated }: UseSettingsProps): Us
     smsInboxToken,
     merchantAliases,
     theme,
+    accounts,
+    defaultAccountId,
+    categoryRules,
+    netWorth,
+    householdId,
+    updateAccounts,
+    updateDefaultAccountId,
+    updateCategoryRules,
+    updateNetWorth,
+    updateHouseholdId,
     updateExportUrl,
+    updateScriptToken,
+    resetSettings,
     updateCurrency,
     updateStatsCurrency,
     updateGmailSyncSettings,

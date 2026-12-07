@@ -41,9 +41,13 @@ export const subscribeToSmsInbox = (
   return () => off(inboxRef);
 };
 
+/** Value of an old token in smsInboxTokens. Rules refuse new messages for it, and nobody can claim it again. */
+export const RETIRED_TOKEN = 'retired';
+
 /**
- * Switches the user's inbox token in one atomic write: retires the old token and its messages
- * (each message is deleted individually, as rules only allow deletes per message) and registers the new one.
+ * Switches the user's inbox token in one atomic write: deletes the old token's messages
+ * (one by one, as rules only allow deletes per message), retires the old token and registers the new one.
+ * The old entry stays as "retired", so another account cannot register the leaked token and read what it receives.
  * @param newToken - null turns the inbox off
  */
 export const replaceSmsInboxToken = async (
@@ -56,7 +60,7 @@ export const replaceSmsInboxToken = async (
   const updates: Record<string, string | null> = {};
   if (oldToken) {
     for (const id of oldMessageIds) updates[`${SMS_INBOX_PATH(oldToken)}/${id}`] = null;
-    updates[`${SMS_INBOX_TOKENS_PATH}/${oldToken}`] = null;
+    updates[`${SMS_INBOX_TOKENS_PATH}/${oldToken}`] = RETIRED_TOKEN;
   }
   if (newToken) updates[`${SMS_INBOX_TOKENS_PATH}/${newToken}`] = userId;
   updates[`${USER_PREFERENCES_PATH(userId)}/smsInboxToken`] = newToken;

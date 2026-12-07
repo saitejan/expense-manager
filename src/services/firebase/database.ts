@@ -5,7 +5,7 @@
 
 import { getDatabase, ref, push, onValue, get, set, off, update, type Database } from 'firebase/database';
 import type { FirebaseApp } from 'firebase/app';
-import type { Expense, UserPreferences } from '../../types';
+import type { AccountHint, Expense, Split, TransactionType, UserPreferences } from '../../types';
 import { USER_EXPENSES_PATH, USER_PREFERENCES_PATH, USER_PATH, USER_RECEIPTS_PATH, USER_RECURRING_PATH } from '../../constants';
 import { timestampToDate } from '../../utils';
 
@@ -23,10 +23,52 @@ interface StoredExpense {
   timeStr: string;
   amountINR: number;
   amountUSD: number;
-  type?: 'credit';
+  type?: Exclude<TransactionType, 'debit'>;
   tripId?: string;
   hasReceipt?: true;
+  accountId?: string;
+  toAccountId?: string;
+  note?: string;
+  splits?: Split[];
+  accountHint?: AccountHint;
+  person?: string;
+  personAmount?: number;
 }
+
+const STORED_TYPES = new Set(['credit', 'transfer', 'refund']);
+
+/**
+ * Person on a debit or credit only (refunds and transfers drop it).
+ * personAmount is kept only when it is less than the amount; absent means the full amount.
+ */
+export const personFields = (e: Pick<Expense, 'person' | 'personAmount' | 'amount'> & { type?: string }): Pick<Expense, 'person' | 'personAmount'> => {
+  const person = e.person?.trim().slice(0, 60);
+  if (!person || (e.type && e.type !== 'debit' && e.type !== 'credit')) return {};
+  const part = Math.round((e.personAmount ?? 0) * 100) / 100;
+  return { person, ...(part > 0 && part < e.amount ? { personAmount: part } : {}) };
+};
+
+/** Optional fields, omitted when empty (RTDB rejects undefined). Shared by both directions. */
+type OptionalSource = Pick<Expense, 'tripId' | 'accountId' | 'toAccountId' | 'note' | 'splits' | 'accountHint' | 'person' | 'personAmount'> & { type?: string; hasReceipt?: boolean; amount: number };
+
+const optionalFields = (e: OptionalSource): Pick<StoredExpense, 'type' | 'tripId' | 'hasReceipt' | 'accountId' | 'toAccountId' | 'note' | 'splits' | 'accountHint' | 'person' | 'personAmount'> => ({
+  ...(e.type && STORED_TYPES.has(e.type) ? { type: e.type as StoredExpense['type'] } : {}),
+  ...(e.tripId ? { tripId: e.tripId } : {}),
+  ...(e.hasReceipt ? { hasReceipt: true as const } : {}),
+  ...(e.accountId ? { accountId: e.accountId } : {}),
+  ...(e.type === 'transfer' && e.toAccountId ? { toAccountId: e.toAccountId } : {}),
+  ...(e.note ? { note: e.note } : {}),
+  ...(e.splits?.length ? { splits: e.splits.map(({ tag, amount }) => ({ tag, amount })) } : {}),
+  // The hint is only for linking. An entry with an account drops it.
+  ...(!e.accountId && e.accountHint && /^\d{4}$/.test(e.accountHint.last4) ? {
+    accountHint: {
+      last4: e.accountHint.last4,
+      ...(e.accountHint.bank ? { bank: e.accountHint.bank.slice(0, 40) } : {}),
+      ...(e.accountHint.card ? { card: true } : {}),
+    },
+  } : {}),
+  ...personFields(e),
+});
 
 /**
  * Single place that decides how an expense is written to RTDB.
@@ -43,9 +85,7 @@ export const toFirebaseExpense = (userId: string, expense: ExpenseInput): Stored
   timeStr: expense.timeStr,
   amountINR: expense.amountINR || 0,
   amountUSD: expense.amountUSD || 0,
-  ...(expense.type === 'credit' ? { type: 'credit' as const } : {}),
-  ...(expense.tripId ? { tripId: expense.tripId } : {}),
-  ...(expense.hasReceipt ? { hasReceipt: true as const } : {}),
+  ...optionalFields(expense),
 });
 
 const fromFirebaseExpense = (id: string, data: StoredExpense): Expense => ({
@@ -61,9 +101,7 @@ const fromFirebaseExpense = (id: string, data: StoredExpense): Expense => ({
   dateStr: data.dateStr,
   timeStr: data.timeStr,
   syncStatus: 'synced',
-  ...(data.type === 'credit' ? { type: 'credit' as const } : {}),
-  ...(data.tripId ? { tripId: data.tripId } : {}),
-  ...(data.hasReceipt ? { hasReceipt: true } : {}),
+  ...optionalFields(data),
 });
 
 const receiptRecord = (data: string) => ({ data, createdAt: Date.now() });
@@ -121,6 +159,26 @@ export const updateExpenseInFirebase = async (
     [`expenses/${expenseId}`]: toFirebaseExpense(userId, { ...expense, hasReceipt }),
     ...(receipt !== undefined ? { [`receipts/${expenseId}`]: receipt && receiptRecord(receipt) } : {}),
   });
+};
+
+/**
+ * Writes changed expenses in one atomic update (bulk retag, linking entries to a new account).
+ * Receipts stay as they are.
+ */
+export const updateExpensesInFirebase = async (db: Database, userId: string, expenses: Expense[]): Promise<void> => {
+  const updates: Record<string, StoredExpense> = {};
+  for (const expense of expenses) updates[`expenses/${expense.id}`] = toFirebaseExpense(userId, expense);
+  await update(ref(db, USER_PATH(userId)), updates);
+};
+
+/** Deletes many expenses and their receipts in one atomic multi-path update */
+export const deleteExpensesFromFirebase = async (db: Database, userId: string, ids: string[]): Promise<void> => {
+  const updates: Record<string, null> = {};
+  for (const id of ids) {
+    updates[`expenses/${id}`] = null;
+    updates[`receipts/${id}`] = null;
+  }
+  await update(ref(db, USER_PATH(userId)), updates);
 };
 
 /**
@@ -243,13 +301,19 @@ export const exportUserBackup = async (db: Database, userId: string) => {
     [USER_EXPENSES_PATH(userId), USER_RECURRING_PATH(userId), USER_PREFERENCES_PATH(userId)]
       .map(async path => (await get(ref(db, path))).val() ?? {})
   );
+  // Capabilities and the script address, not data: a restored account sets its own
   delete preferences.smsInboxToken;
+  delete preferences.householdId;
+  delete preferences.scriptToken;
+  delete preferences.exportUrl;
+  if (preferences.netWorth) delete preferences.netWorth.token;
   return { app: BACKUP_APP, version: BACKUP_VERSION, exportedAt: new Date().toISOString(), expenses, recurring, preferences };
 };
 
 /**
  * Restores a file from exportUserBackup in one atomic write. Expenses, recurring rules,
- * trips and merchant aliases are merged by id; other preferences are replaced.
+ * trips, merchant aliases, accounts, net worth history and manual assets are merged by id.
+ * Net worth holdings are restored only when the backup fetched them later. Other preferences are replaced.
  * Nothing is deleted. Firebase rules validate every field.
  * @param db - Firebase Database instance
  * @param userId - User ID
@@ -282,7 +346,26 @@ export const restoreUserBackup = async (
   }
   const preferences = { ...backup.preferences };
   delete preferences.smsInboxToken;
-  for (const key of ['trips', 'merchantAliases']) {
+  delete preferences.householdId;
+  // An edited backup must not point the export at another script or set the token
+  delete preferences.scriptToken;
+  delete preferences.exportUrl;
+  // netWorth merges field by field. The token field is skipped, so the account keeps its token.
+  // History merges by month and manual assets by id. Holdings are one snapshot: the newer fetch wins.
+  const netWorth = isRecord(preferences.netWorth) ? preferences.netWorth : {};
+  delete preferences.netWorth;
+  const fetchedAt = Number((await get(ref(db, `${USER_PREFERENCES_PATH(userId)}/netWorth/fetchedAt`))).val()) || 0;
+  for (const [field, value] of Object.entries(netWorth)) {
+    if (field === 'token') continue;
+    if (field === 'history' || field === 'manual') {
+      for (const [id, child] of Object.entries(isRecord(value) ? value : {})) updates[`preferences/netWorth/${field}/${id}`] = child;
+    } else if (field === 'holdings' || field === 'fetchedAt') {
+      if (Number(netWorth.fetchedAt) > fetchedAt) updates[`preferences/netWorth/${field}`] = value;
+    } else {
+      updates[`preferences/netWorth/${field}`] = value;
+    }
+  }
+  for (const key of ['trips', 'merchantAliases', 'accounts']) {
     const entries = preferences[key];
     for (const [id, value] of Object.entries(isRecord(entries) ? entries : {})) {
       updates[`preferences/${key}/${id}`] = value;
@@ -384,6 +467,14 @@ export const updateUserPreferences = async (
 ): Promise<void> => {
   const preferencesRef = ref(db, USER_PREFERENCES_PATH(userId));
   await update(preferencesRef, preferences);
+};
+
+/**
+ * Saves the Apps Script token in preferences.scriptToken and removes the old netWorth.token, in one write.
+ * @param token - null removes the token
+ */
+export const saveScriptToken = async (db: Database, userId: string, token: string | null): Promise<void> => {
+  await update(ref(db, USER_PREFERENCES_PATH(userId)), { scriptToken: token, 'netWorth/token': null });
 };
 
 /**

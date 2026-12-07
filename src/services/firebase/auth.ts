@@ -4,6 +4,7 @@
  */
 
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged, type Auth, type User } from 'firebase/auth';
+import { setGmailToken, clearGmailToken } from '../gmail/gmailService';
 import type { FirebaseApp } from 'firebase/app';
 import { showModal } from '../../utils';
 
@@ -44,9 +45,7 @@ export const signInWithGoogle = async (
     const token = credential?.accessToken;
 
     if (token) {
-      // Store the token for API calls
-      localStorage.setItem('google_access_token', token);
-      console.log('Google Access Token stored');
+      setGmailToken(token);
     }
   } catch (error: any) {
     console.error("Google Sign-In Failed:", error);
@@ -68,6 +67,7 @@ export const handleSignOut = async (
   if (!auth) return;
   try {
     await signOut(auth);
+    clearGmailToken();
     clearData();
   } catch (error: any) {
     console.error("Sign-Out Failed:", error);

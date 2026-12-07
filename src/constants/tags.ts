@@ -11,6 +11,7 @@ export const TAGS = [
   'Baby',
   'Me',
   'Bills',
+  'Investment',
   'Other'
 ] as const;
 
@@ -27,6 +28,7 @@ export const TAG_COLORS: Record<string, string> = {
   'Baby': 'bg-yellow-100 text-yellow-700 border-yellow-300',
   'Me': 'bg-indigo-100 text-indigo-700 border-indigo-300',
   'Bills': 'bg-cyan-100 text-cyan-700 border-cyan-300',
+  'Investment': 'bg-teal-100 text-teal-700 border-teal-300',
   'Other': 'bg-gray-100 text-gray-700 border-gray-300',
 };
 

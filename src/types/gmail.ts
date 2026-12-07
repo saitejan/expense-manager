@@ -11,18 +11,30 @@ export interface GmailSyncSettings {
     ignoredEmailIds: string[]; // emails to skip
 }
 
+import type { TransactionType } from './index';
+
 export interface ParsedTransaction {
     emailId: string;
     amount: number;
     currency: string;
     description: string;
     suggestedTag: string;
-    transactionType: 'debit' | 'credit';
+    transactionType: TransactionType;
     timestamp: number;
     merchantName?: string;
     rawEmailSubject: string;
     selected?: boolean; // for UI selection
-    source?: 'gmail' | 'sms';
+    source?: 'gmail' | 'sms' | 'statement';
+    /** Last 4 digits of the account/card named in the alert */
+    accountLast4?: string;
+    /** Bank or card issuer named in the alert */
+    bank?: string;
+    /** The alert is about a credit card */
+    cardAlert?: boolean;
+    /** Account balance after this transaction ("Avl Bal"), as of `timestamp` */
+    balanceAfter?: number;
+    accountId?: string;
+    toAccountId?: string;
     /** Description of an existing expense that looks like the same transaction */
     duplicateOf?: string;
 }

@@ -6,6 +6,7 @@ import React, { useMemo } from 'react';
 import type { Expense, ExchangeRates } from '../../types';
 import { formatAmount, getExpenseAmountInCurrency } from '../../utils';
 import { ExpenseItem } from './ExpenseItem';
+import { spendFactor } from '../../utils/money';
 
 interface TransactionListProps {
   /** Sorted newest first */
@@ -14,6 +15,10 @@ interface TransactionListProps {
   exchangeRates: ExchangeRates | null;
   onEdit: (id: string) => void;
   onViewReceipt?: (id: string) => void;
+  onMerchant?: (expense: Expense) => void;
+  /** Selection mode when onToggleSelect is set */
+  selectedIds?: Set<string>;
+  onToggleSelect?: (id: string) => void;
 }
 
 const dayLabel = (date: Date, today: Date): string => {
@@ -29,7 +34,7 @@ const dayLabel = (date: Date, today: Date): string => {
   });
 };
 
-export const TransactionList: React.FC<TransactionListProps> = ({ expenses, currency, exchangeRates, onEdit, onViewReceipt }) => {
+export const TransactionList: React.FC<TransactionListProps> = ({ expenses, currency, exchangeRates, onEdit, onViewReceipt, onMerchant, selectedIds, onToggleSelect }) => {
   const groups = useMemo(() => {
     const today = new Date();
     const byDay: { key: string; label: string; spent: number; items: Expense[] }[] = [];
@@ -41,7 +46,7 @@ export const TransactionList: React.FC<TransactionListProps> = ({ expenses, curr
         byDay.push(group);
       }
       group.items.push(expense);
-      if (expense.type !== 'credit') group.spent += getExpenseAmountInCurrency(expense, currency, exchangeRates);
+      group.spent += spendFactor(expense) * getExpenseAmountInCurrency(expense, currency, exchangeRates);
     }
     return byDay;
   }, [expenses, currency, exchangeRates]);
@@ -52,11 +57,20 @@ export const TransactionList: React.FC<TransactionListProps> = ({ expenses, curr
         <section key={group.key}>
           <h4 className="flex justify-between text-xs font-semibold text-gray-500 uppercase tracking-wide pb-1 border-b border-gray-200">
             <span>{group.label}</span>
-            {group.spent > 0 && <span>{formatAmount(group.spent, currency)}</span>}
+            {group.spent !== 0 && <span>{formatAmount(group.spent, currency)}</span>}
           </h4>
           <div className="divide-y divide-gray-100">
             {group.items.map(expense => (
-              <ExpenseItem key={expense.id} expense={expense} onEdit={onEdit} currency={currency} onViewReceipt={onViewReceipt} />
+              <ExpenseItem
+                key={expense.id}
+                expense={expense}
+                onEdit={onEdit}
+                currency={currency}
+                onViewReceipt={onViewReceipt}
+                onMerchant={onMerchant}
+                selected={!!selectedIds?.has(expense.id)}
+                onToggleSelect={onToggleSelect}
+              />
             ))}
           </div>
         </section>

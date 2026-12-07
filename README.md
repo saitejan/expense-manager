@@ -17,6 +17,27 @@ A modern, feature-rich expense tracking Progressive Web App built with React, Ty
 - **📤 Multiple export options**: Export to CSV or Google Sheets
 - **🏷️ Smart categorization**: Predefined tags for quick expense organization
 
+### 🏦 Accounts, Net Worth & Bills
+- **Accounts & cards**: tag each entry with a bank account, card, cash or wallet. The app matches alerts to an account by its last 4 digits
+- **Accounts from alerts**: imported alerts name banks and last 4 digits. The app suggests each account you have not added ("HDFC Bank ••1234 · 14 alerts"). One tap adds it and links its past imported entries. "Not mine" hides a suggestion on this device
+- **Fast account pick**: up to 6 accounts show as one-tap chips. New entries start with the account used last for the same description, then for the tag, then your default account (star it in Settings)
+- **Passbook**: tap an account on the Money tab to see its entries, newest first, with the balance after each one. Filter Transactions by account too
+- **Balances & card bills**: from an opening balance; credit cards show amount owed, limit used, statement due and due date
+- **Balance from alerts**: an imported or pasted bank/wallet alert with "Avl Bal" sets the account balance. The newest alert wins
+- **Safe to spend**: the Money tab shows "₹X left · ₹Y/day until payday". Payday is your largest monthly income (3+ months in a row), else month end
+- **Transfers & refunds**: card bill payments and own-account moves do not count as spending. Refunds reduce spending in their tag
+- **Investments**: entries tagged Investment show as "Invested" in the monthly cash flow, not as spending
+- **Net worth**: reads your holdings tab (e.g. an INDmoney export) from the Google Sheet of your export script. Adds account balances and manual assets/loans, and keeps a monthly history. An allocation donut shows the holdings by group (and by family member). With an XIRR column, the app shows a value-weighted XIRR per group and overall (an estimate, not a true portfolio XIRR)
+- **Money lent and borrowed**: on an expense, tap "Paid for someone" and enter the name and their part. On income, tap "From someone". That part is not spending or income. The People card on the Money tab shows who owes whom, with a Settle button
+- **Bills this month**: recurring entries and card bills as paid / upcoming / overdue, exportable to your phone's Calendar with reminders
+- **Bank statement CSV import**: most Indian bank formats. You review the rows like Gmail/SMS imports, with duplicate detection
+- **Split entries** across tags, **notes**, **auto-categorize rules** (after you change the tag of an entry, the app offers a rule and a retag of past entries with the same description), **plain-language search** ("swiggy last month", ">500")
+- **Merchant page**: tap the shop icon on an entry to see the total, average, last 6 months and all entries for that description
+- **Bulk edit**: tap Select on Transactions to change the tag, account or type of many entries, or delete them
+- **Subscription detection**: the app suggests payments seen 3+ months in a row as recurring
+- **Household**: share monthly totals (never transactions) with a partner
+- **Face ID / Touch ID lock** on this device
+
 ### 💰 Multi-Currency Features
 - Support for 15 popular currencies with proper symbols and formatting
 - Live exchange rate conversion for accurate cross-currency totals
@@ -27,6 +48,8 @@ A modern, feature-rich expense tracking Progressive Web App built with React, Ty
 ### 📊 Statistics & Analytics
 - **Yearly overview**: Grid view of all 12 months with total spending per month
 - **Monthly details**: Detailed expense list for selected month
+- **Month summary**: spending vs last month, top 3 merchants, the largest tag change, money saved and the net worth change. On days 1-7 the Stats tab opens on last month
+- **Spending calendar**: each day shaded by spending. Tap a day to see its entries
 - **Trend charts**: Interactive visualizations with:
   - Time period selection (7 days, 30 days, 90 days, 1 year, all time)
   - Chart type toggle (bar chart, line chart, area chart)
@@ -153,6 +176,8 @@ To enable cloud sync and multi-device access:
 
 Data is stored under `users/{uid}/expenses` in the Realtime Database.
 
+For the full validation rules, publish `firebase-rules.json` in the Firebase console. Publish it again after an update that adds fields (for example `accountHint` on expenses and `defaultAccountId` in preferences). The rules reject unknown fields. CI does not publish the rules: paste the file into **Realtime Database > Rules** before you deploy the app.
+
 ## 📦 Supported Currencies
 
 The app supports 15 popular currencies with live exchange rates:
@@ -201,7 +226,15 @@ Each tag has a unique color for easy visual identification.
 ### Google Sheets Export
 - One-click export to Google Sheets
 - Automatic formatting with headers
-- Opens in a new tab for immediate editing
+- Text that a spreadsheet could run as a formula (starts with `=`, `+`, `-`, `@`) gets a leading `'`. CSV backups do the same; the CSV import removes it.
+
+Setup:
+1. Paste `google-apps-script.js` into a new Apps Script project (bound to your spreadsheet).
+2. Project Settings > Script Properties: add `READ_TOKEN` = a random string of 24 to 200 characters. Optional: `READ_SHEETS` = comma-separated tabs that net worth may read.
+3. Deploy > New deployment > Web app (Execute as: Me, Who has access: Anyone). To update the script later, use Deploy > Manage deployments > Edit > New version. The URL stays the same.
+4. In the app: Settings > paste the Web App URL (`https://script.google.com/macros/s/.../exec`) and the same value in **Script token**.
+
+The script refuses every request (export and net worth) without the token. The app shows the script's reply, so a wrong token or URL shows as an error. JSON backups do not include the URL or the token.
 
 ## 🌐 Deployment
 
@@ -228,7 +261,7 @@ jobs:
           node-version: '18'
 
       - name: Install dependencies
-        run: cd ExpenseManager/expense-manager && npm install
+        run: cd ExpenseManager/expense-manager && npm ci
 
       - name: Build app
         run: cd ExpenseManager/expense-manager && npm run build

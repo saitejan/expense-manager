@@ -3,18 +3,20 @@
  * Orchestrates state management and renders appropriate views
  */
 
-import { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
-import { PlusCircle, DollarSign, Calendar, Settings, Cloud } from 'lucide-react';
+import { useState, useEffect, useRef, useCallback, useMemo, lazy, Suspense } from 'react';
+import { PlusCircle, DollarSign, Calendar, Settings, Cloud, Wallet } from 'lucide-react';
 
 // Types
-import type { Expense, FormState, ViewType } from './types';
+import type { Account, Expense, FormState, ViewType } from './types';
 import type { ParsedTransaction } from './types/gmail';
 
 // Constants
-import { LOCAL_STORAGE_KEY } from './constants';
+import { LOCAL_STORAGE_KEY, DISMISSED_SUGGESTIONS_KEY, DISMISSED_ACCOUNTS_KEY } from './constants';
 
 // Hooks
 import { useSettings, useOnlineStatus, useExpenses, useExchangeRate, useGmailSync, useRecurring, useSmsInbox } from './hooks';
+import { useHousehold } from './hooks/useHousehold';
+import { useAppLock, isAppLockSupported } from './hooks/useAppLock';
 
 // Services
 import {
@@ -44,7 +46,13 @@ import { getExchangeRates, convertToBaseAmounts } from './services/exchangeRate'
 // Utils
 import { showModal } from './utils';
 import { saveFile, pickTextFile } from './utils/files';
-import { markPossibleDuplicates, applyMerchantAliases, learnMerchantAliases } from './utils/transactions';
+import { markPossibleDuplicates, applyMerchantAliases, learnMerchantAliases, applyCategoryRules, applyAccounts, applyTransferHints } from './utils/transactions';
+import { detectRecurring } from './utils/subscriptions';
+import { parseStatementCsv } from './utils/statement';
+import { callScript } from './utils/netWorth';
+import { INVESTMENT_TAG } from './utils/money';
+import { suggestAccounts, entriesForLast4, applyAlertBalances, type AccountSuggestion, type AlertBalance } from './utils/accounts';
+import { guessTag } from './services/gmail/tagMapper';
 import { findTripIdForDate } from './utils/trips';
 
 // Views
@@ -52,6 +60,7 @@ import { AuthView } from './views/AuthView';
 import { AddExpenseView } from './views/AddExpenseView';
 import { ListView } from './views/ListView';
 import { SettingsView } from './views/SettingsView';
+import { MoneyView } from './views/MoneyView';
 
 // Components
 import { PWAInstallPrompt } from './components/PWAInstallPrompt';
@@ -59,10 +68,13 @@ import { DonationPrompt } from './components/common/DonationPrompt';
 import { LoadingSpinner } from './components/common/LoadingSpinner';
 import { TransactionReviewModal } from './components/gmail/TransactionReviewModal';
 import { ReceiptViewer } from './components/common/ReceiptViewer';
+import { AppLockScreen } from './components/common/AppLockScreen';
 
 // Stats pulls in Recharts, the largest dependency, so it loads as its own chunk.
 const loadStatsView = () => import('./views/StatsView');
 const StatsView = lazy(() => loadStatsView().then((m) => ({ default: m.StatsView })));
+
+const NO_TRANSACTIONS: ParsedTransaction[] = [];
 
 const App = () => {
   const isOnline = useOnlineStatus();
@@ -82,6 +94,7 @@ const App = () => {
   // Settings hook - needs user, db, and isAuthenticated
   const {
     exportUrl,
+    scriptToken,
     currency,
     statsCurrency,
     budgets,
@@ -89,7 +102,19 @@ const App = () => {
     smsInboxToken,
     merchantAliases,
     theme,
+    accounts,
+    defaultAccountId,
+    categoryRules,
+    netWorth,
+    householdId,
+    updateAccounts,
+    updateDefaultAccountId,
+    updateCategoryRules,
+    updateNetWorth,
+    updateHouseholdId,
     updateExportUrl,
+    updateScriptToken,
+    resetSettings,
     updateCurrency,
     updateStatsCurrency,
     updateGmailSyncSettings,
@@ -116,6 +141,12 @@ const App = () => {
     return () => clearTimeout(id);
   }, []);
 
+  /** Alert balances ("Avl Bal") set the account's opening balance when the alert is newer */
+  const applyBalances = (alerts: AlertBalance[]) => {
+    const next = applyAlertBalances(accounts, alerts);
+    if (next) updateAccounts(next).catch((error: Error) => showModal('Accounts', `Could not save the balance: ${error.message}`));
+  };
+
   // Fetch exchange rates for stats view (24-hour cache)
   const { rates: statsExchangeRates } = useExchangeRate('stats');
 
@@ -140,6 +171,10 @@ const App = () => {
     setSearchText,
     selectedTags,
     setSelectedTags,
+    selectedAccountId,
+    setSelectedAccountId,
+    updateExpenses,
+    deleteExpenses,
     visibleCount,
     setVisibleCount,
     allExpenses,
@@ -150,9 +185,11 @@ const App = () => {
     listViewExpenses,
     listViewTotal,
     listViewIncome,
+    searchRange,
     filteredExpenses,
     monthlyTotal,
     monthlyIncome,
+    monthlyInvested,
     prevMonthTotal,
     annualTotals,
     filterDateString,
@@ -192,11 +229,23 @@ const App = () => {
     showModal,
     exchangeRates: statsExchangeRates,
     trips,
+    accounts,
+    categoryRules,
+    updateCategoryRules,
+    onAlertBalance: (alert) => applyBalances([alert]),
   });
 
   // Which import queue the review modal shows
-  const [reviewSource, setReviewSource] = useState<'gmail' | 'sms' | null>(null);
+  const [reviewSource, setReviewSource] = useState<'gmail' | 'sms' | 'statement' | null>(null);
   const [smsTransactions, setSmsTransactions] = useState<ParsedTransaction[]>([]);
+  const [statementTransactions, setStatementTransactions] = useState<ParsedTransaction[]>([]);
+
+  /** Every import goes through the same steps: rules, remembered payee names, account by last 4 digits, card bill payments, duplicates */
+  const prepareImports = (transactions: ParsedTransaction[]) =>
+    markPossibleDuplicates(
+      applyTransferHints(applyAccounts(applyMerchantAliases(applyCategoryRules(transactions, categoryRules), merchantAliases), accounts), accounts),
+      allExpenses
+    );
 
   // Gmail sync hook
   const {
@@ -217,12 +266,34 @@ const App = () => {
     user,
     expenses: allExpenses,
     onTransactionsParsed: (transactions) => {
-      setParsedTransactions(markPossibleDuplicates(applyMerchantAliases(transactions, merchantAliases), allExpenses));
+      setParsedTransactions(prepareImports(transactions));
       setReviewSource('gmail');
     },
   });
 
   const { rules: recurringRules, addRule, toggleRule, deleteRule } = useRecurring({ db, user, isOnline, showModal });
+
+  const { household, create: createHousehold, join: joinHousehold, leave: leaveHousehold, removeMember: removeHouseholdMember } = useHousehold({
+    db, user, householdId, updateHouseholdId, expenses,
+  });
+
+  const appLock = useAppLock();
+  const [appLockSupported, setAppLockSupported] = useState(false);
+  useEffect(() => { isAppLockSupported().then(setAppLockSupported); }, []);
+
+  // Monthly payments without a recurring rule. "Not monthly" hides a suggestion on this device.
+  const [dismissedSuggestions, setDismissedSuggestions] = useState<string[]>(() => {
+    try { return JSON.parse(localStorage.getItem(DISMISSED_SUGGESTIONS_KEY) || '[]'); } catch { return []; }
+  });
+  const recurringSuggestions = useMemo(
+    () => (view === 'settings' && isAuthenticated ? detectRecurring(allExpenses, recurringRules, new Date(), dismissedSuggestions) : []),
+    [view, isAuthenticated, allExpenses, recurringRules, dismissedSuggestions]
+  );
+  const dismissSuggestion = (key: string) => {
+    const next = [...dismissedSuggestions, key];
+    setDismissedSuggestions(next);
+    localStorage.setItem(DISMISSED_SUGGESTIONS_KEY, JSON.stringify(next));
+  };
 
   const {
     messages: smsMessages,
@@ -234,8 +305,100 @@ const App = () => {
   } = useSmsInbox({ db, user, token: smsInboxToken, expenses: allExpenses });
 
   const openSmsReview = () => {
-    setSmsTransactions(markPossibleDuplicates(applyMerchantAliases(buildSmsReviewTransactions(), merchantAliases), allExpenses));
+    setSmsTransactions(prepareImports(buildSmsReviewTransactions()));
     setReviewSource('sms');
+  };
+
+  const reviewTransactions = reviewSource === 'sms' ? smsTransactions : reviewSource === 'statement' ? statementTransactions : reviewSource === 'gmail' ? parsedTransactions : NO_TRANSACTIONS;
+
+  const updateReviewTransaction = (index: number, updates: Partial<ParsedTransaction>) => {
+    // Functional update: "Select all" calls this once per row in the same tick
+    const update = (prev: ParsedTransaction[]) => prev.map((t, i) => (i === index ? { ...t, ...updates } : t));
+    if (reviewSource === 'sms') setSmsTransactions(update);
+    else if (reviewSource === 'statement') setStatementTransactions(update);
+    else setParsedTransactions(update);
+  };
+
+  // "Not mine" hides an account suggestion on this device
+  const [dismissedAccounts, setDismissedAccounts] = useState<string[]>(() => {
+    try { return JSON.parse(localStorage.getItem(DISMISSED_ACCOUNTS_KEY) || '[]'); } catch { return []; }
+  });
+  const dismissAccountSuggestion = (suggestion: AccountSuggestion) => {
+    const next = [...dismissedAccounts, suggestion.last4];
+    setDismissedAccounts(next);
+    localStorage.setItem(DISMISSED_ACCOUNTS_KEY, JSON.stringify(next));
+  };
+
+  /** Accounts that alerts name but the user has not added: the open review batch plus stored hints */
+  const accountSuggestions = useMemo(() => suggestAccounts([
+    ...reviewTransactions.filter(t => !t.accountId && t.accountLast4).map(t => ({ last4: t.accountLast4!, bank: t.bank, card: t.cardAlert })),
+    ...allExpenses.flatMap(e => (!e.accountId && e.accountHint ? [e.accountHint] : [])),
+  ], accounts).filter(s => !dismissedAccounts.includes(s.last4)), [reviewTransactions, allExpenses, accounts, dismissedAccounts]);
+
+  /** Stored entries that wait for an open account with these last 4 digits, linked to it */
+  const hintedEntries = (next: Record<string, Account>) =>
+    Object.entries(next).flatMap(([id, a]) => (a.last4 && !a.closed
+      ? entriesForLast4(allExpenses, a.last4).map(e => ({ ...e, accountId: id, accountHint: undefined }))
+      : []));
+  const OFFLINE_LINK = 'Cannot link synced entries to an account while offline. Try again when online.';
+
+  /**
+   * Saves the accounts. Then links the review rows and the stored entries that name an account's last 4 digits.
+   * Rejects before any write when offline and synced entries need the link: RTDB keeps offline writes in memory only.
+   * Callers do not await: offline, RTDB queues the writes and the promises wait for the server.
+   */
+  const saveAccounts = (next: Record<string, Account>): Promise<void> => {
+    const linked = hintedEntries(next);
+    if (!isOnline && linked.some(e => e.syncStatus !== 'pending')) return Promise.reject(new Error(OFFLINE_LINK));
+    reviewTransactions.forEach((t, index) => {
+      const id = t.accountId || !t.accountLast4 ? undefined : Object.keys(next).find(k => !next[k].closed && next[k].last4 === t.accountLast4);
+      if (id) updateReviewTransaction(index, { accountId: id });
+    });
+    if (linked.length) updateExpenses(linked).catch((error: Error) => showModal('Accounts', `Could not link entries: ${error.message}`));
+    return updateAccounts(next);
+  };
+
+  /** Adds a suggested account through saveAccounts, which links its entries */
+  const addSuggestedAccount = (suggestion: AccountSuggestion) => {
+    let id = `a${suggestion.last4}`;
+    while (accounts[id]) id += 'x';
+    const account: Account = { name: suggestion.name, kind: suggestion.kind, currency, last4: suggestion.last4 };
+    const next = { ...accounts, [id]: account };
+    const linked = hintedEntries(next);
+    if (!isOnline && linked.some(e => e.syncStatus !== 'pending')) return showModal('Offline', OFFLINE_LINK);
+    saveAccounts(next).catch((error: Error) => showModal('Accounts', `Could not save: ${error.message}`));
+    const n = linked.length;
+    showModal('Account Added', `${account.name} added${n ? ` and linked to ${n} past ${n === 1 ? 'entry' : 'entries'}` : ''}. Rename it or set a balance in Settings.`);
+  };
+
+  /** Bank statement CSV into one account, through the same review screen */
+  const importStatement = (accountId: string) => {
+    pickTextFile('.csv,text/csv', (text) => {
+      try {
+        const rows = parseStatementCsv(text);
+        if (rows.length === 0) {
+          showModal('Statement Import', 'No transactions found in that file.');
+          return;
+        }
+        const account = accounts[accountId];
+        setStatementTransactions(prepareImports(rows.map(row => ({
+          emailId: `${accountId}-${row.key}`,
+          amount: row.amount,
+          currency: account?.currency || currency,
+          description: row.description,
+          suggestedTag: guessTag(row.description, allExpenses) || 'Other',
+          transactionType: row.type,
+          timestamp: new Date(`${row.date}T12:00:00`).getTime(),
+          rawEmailSubject: `${account?.name || ''} ${row.date}`,
+          selected: true,
+          source: 'statement' as const,
+          accountId,
+        }))));
+        setReviewSource('statement');
+      } catch (error) {
+        showModal('Statement Import', (error as Error).message);
+      }
+    }, () => showModal('Statement Import', 'Could not read the file.'));
   };
 
   // Deep link for Siri / Shortcuts: #add?amount=450&desc=Swiggy&tag=Food&currency=INR
@@ -283,17 +446,29 @@ const App = () => {
     await firebaseSignIn(auth, setLoading);
   }, [auth]);
 
+  /**
+   * Removes this account's data from the device: localStorage (expenses, settings, Gmail keys, app lock)
+   * and the state in memory. Sign-out and the app lock reset both use it, so the next user starts clean.
+   */
+  const disableAppLock = appLock.disable;
+  const clearDeviceData = useCallback(() => {
+    resetSettings();
+    setExpenses([]);
+    setPendingExpenses([]);
+    setRestoredData(null);
+    setDismissedSuggestions([]);
+    setDismissedAccounts([]);
+    disableAppLock();
+  }, [resetSettings, disableAppLock]);
+
   const handleSignOut = useCallback(async () => {
     if (!auth) return;
     await firebaseSignOut(auth, () => {
-      localStorage.removeItem(LOCAL_STORAGE_KEY);
+      clearDeviceData();
       setUser(null);
-      setExpenses([]);
-      setPendingExpenses([]);
-      setRestoredData(null);
       setView('auth');
     });
-  }, [auth]);
+  }, [auth, clearDeviceData]);
 
   // Firebase Initialization
   useEffect(() => {
@@ -592,36 +767,20 @@ const App = () => {
         dateStr: expense.dateStr,
         timeStr: expense.timeStr,
         syncStatus: expense.syncStatus,
-        type: expense.type === 'credit' ? 'Income' : 'Expense',
-        // Name, not id: a deleted trip exports as blank
+        // Only 'Expense' rows add to spending. 'Refund' rows subtract.
+        type: ({ credit: 'Income', refund: 'Refund', transfer: 'Transfer' } as Record<string, string>)[expense.type || ''] || (expense.tag === INVESTMENT_TAG ? 'Investment' : 'Expense'),
+        // Names, not ids: a deleted trip/account exports as blank
         trip: (expense.tripId && trips[expense.tripId]?.name) || '',
+        account: (expense.accountId && accounts[expense.accountId]?.name) || '',
+        note: expense.note || '',
       }));
 
-      // Send to Google Sheets Web App
-      await fetch(exportUrl, {
-        method: 'POST',
-        mode: 'no-cors', // Google Apps Script requires no-cors
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          action: 'export',
-          expenses: data
-        })
-      });
-
-      // Note: With no-cors mode, we can't read the response
-      // We'll assume success if no error was thrown
-      showModal(
-        'Export Initiated',
-        `Successfully sent ${allExpenses.length} expenses to Google Sheets.\n\nPlease check your spreadsheet to verify the data was imported.`
-      );
-    } catch (error: any) {
+      // Readable POST (see callScript): the app sees a wrong token or URL and shows the script's message
+      const result = await callScript(exportUrl, scriptToken, { action: 'export', expenses: data });
+      showModal('Export Complete', String(result.message || `Sent ${allExpenses.length} expenses to Google Sheets.`));
+    } catch (error) {
       console.error('Error exporting to Google Sheets:', error);
-      showModal(
-        'Export Failed',
-        `Failed to export to Google Sheets: ${error.message}\n\nPlease verify your Web App URL is correct and the script is deployed.`
-      );
+      showModal('Export Failed', `Could not export to Google Sheets: ${(error as Error).message}`);
     } finally {
       setLoading(false);
     }
@@ -685,14 +844,16 @@ const App = () => {
 
   const handleImportTransactions = async (selectedTransactions: ParsedTransaction[]) => {
     const source = reviewSource;
-    const reviewed = source === 'sms' ? smsTransactions : parsedTransactions;
+    const reviewed = reviewTransactions;
     try {
       setLoading(true);
       const rates = selectedTransactions.length > 0 ? await getExchangeRates('creation') : null;
       const offlineExpenses: Expense[] = [];
+      const balances: AlertBalance[] = [];
 
       for (const transaction of selectedTransactions) {
-        const expenseId = `${transaction.source === 'sms' ? 'sms' : 'gmail'}-${transaction.emailId}`;
+        // Fixed ids: a re-import of the same alert or statement row overwrites the entry. No duplicate.
+        const expenseId = `${transaction.source === 'sms' ? 'sms' : transaction.source === 'statement' ? 'stmt' : 'gmail'}-${transaction.emailId}`;
         const date = new Date(transaction.timestamp);
         const dateStr = date.toLocaleDateString('en-CA');
         const tripId = findTripIdForDate(trips, dateStr);
@@ -708,9 +869,19 @@ const App = () => {
           dateStr,
           timeStr: date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
           syncStatus: isAuthenticated ? 'synced' : 'pending',
-          ...(transaction.transactionType === 'credit' ? { type: 'credit' as const } : {}),
+          ...(transaction.transactionType !== 'debit' ? { type: transaction.transactionType } : {}),
           ...(tripId ? { tripId } : {}),
+          ...(transaction.accountId ? { accountId: transaction.accountId } : {}),
+          ...(transaction.transactionType === 'transfer' && transaction.toAccountId ? { toAccountId: transaction.toAccountId } : {}),
+          // Kept so that adding the account later links this entry
+          ...(!transaction.accountId && transaction.accountLast4 ? {
+            accountHint: { last4: transaction.accountLast4, ...(transaction.bank ? { bank: transaction.bank } : {}), ...(transaction.cardAlert ? { card: true } : {}) },
+          } : {}),
         };
+
+        if (transaction.balanceAfter !== undefined) {
+          balances.push({ accountId: transaction.accountId, balance: transaction.balanceAfter, currency: transaction.currency, dateStr, timeStr: newExpense.timeStr });
+        }
 
         if (isAuthenticated && db && user) {
           await addExpenseToFirebase(db, user.uid, newExpense, expenseId);
@@ -727,6 +898,8 @@ const App = () => {
         });
       }
 
+      applyBalances(balances);
+
       // "Shanthi" renamed to "Maid salary" comes in pre-named next time
       rememberMerchantAliases(learnMerchantAliases(selectedTransactions, merchantAliases));
 
@@ -734,6 +907,8 @@ const App = () => {
       if (source === 'sms') {
         await deleteSmsMessages(reviewed.map(t => t.emailId));
         setSmsTransactions([]);
+      } else if (source === 'statement') {
+        setStatementTransactions([]);
       } else {
         setParsedTransactions([]);
       }
@@ -747,8 +922,21 @@ const App = () => {
     }
   };
 
+  /** "Can't unlock?": sign out first (this clears the device's data). Then remove the lock, so no data shows in between. */
+  const resetAppLock = async () => {
+    if (auth && user) {
+      await handleSignOut();
+    } else {
+      clearDeviceData();
+    }
+  };
+
   // Render appropriate view
   const renderView = () => {
+    if (appLock.locked) {
+      return <AppLockScreen onUnlock={appLock.unlock} onReset={resetAppLock} />;
+    }
+
     if (loading && !user && !localStorage.getItem(LOCAL_STORAGE_KEY)) {
       return (
         <div className="flex items-center justify-center h-screen">
@@ -814,6 +1002,7 @@ const App = () => {
               listViewExpenses={listViewExpenses}
               listViewTotal={listViewTotal}
               listViewIncome={listViewIncome}
+              searchRange={searchRange}
               visibleCount={visibleCount}
               setVisibleCount={setVisibleCount}
               filterMode={filterMode}
@@ -830,6 +1019,9 @@ const App = () => {
               selectedTags={selectedTags}
               toggleTagSelection={toggleTagSelection}
               setSelectedTags={setSelectedTags}
+              accounts={accounts}
+              selectedAccountId={selectedAccountId}
+              setSelectedAccountId={setSelectedAccountId}
               allAvailableTags={allAvailableTags}
               handleEditExpense={handleEditExpense}
               currency={currency}
@@ -846,6 +1038,43 @@ const App = () => {
               smsCount={smsMessages.length}
               onReviewSms={openSmsReview}
               onViewReceipt={handleViewReceipt}
+              allExpenses={allExpenses}
+              onBulkUpdate={updateExpenses}
+              onBulkDelete={deleteExpenses}
+            />
+          )}
+
+          {view === 'money' && (
+            <MoneyView
+              currency={currency}
+              accounts={accounts}
+              expenses={allExpenses}
+              recurringRules={recurringRules}
+              budgets={budgets}
+              exchangeRates={statsExchangeRates}
+              netWorth={netWorth}
+              updateNetWorth={updateNetWorth}
+              exportUrl={exportUrl}
+              scriptToken={scriptToken}
+              isAuthenticated={isAuthenticated}
+              isOnline={isOnline}
+              household={household}
+              onOpenSettings={() => setView('settings')}
+              onEditExpense={handleEditExpense}
+              onSettle={(person, balance) => {
+                // A fresh form: they pay you back (income type), or you pay them (expense type)
+                handleFormClose();
+                prefillForm({
+                  type: balance > 0 ? 'credit' : 'debit',
+                  amount: String(Math.abs(balance)),
+                  currency,
+                  description: `Settle with ${person}`,
+                  tag: 'Other',
+                  person,
+                  personAmount: '',
+                });
+                setView('add');
+              }}
             />
           )}
 
@@ -863,6 +1092,8 @@ const App = () => {
               editingExpenseId={editingExpenseId}
               onDelete={() => editingExpenseId && handleDeleteExpense(editingExpenseId, handleFormClose)}
               trips={trips}
+              accounts={accounts}
+              defaultAccountId={defaultAccountId}
               receiptDraft={receiptDraft}
               hasSavedReceipt={!!allExpenses.find(e => e.id === editingExpenseId)?.hasReceipt}
               canAttachReceipt={isOnline && isAuthenticated}
@@ -886,6 +1117,7 @@ const App = () => {
               filteredExpenses={filteredExpenses}
               monthlyTotal={monthlyTotal}
               monthlyIncome={monthlyIncome}
+              monthlyInvested={monthlyInvested}
               prevMonthTotal={prevMonthTotal}
               filterDateString={filterDateString}
               availableYears={availableYears}
@@ -901,6 +1133,14 @@ const App = () => {
               exchangeRates={statsExchangeRates}
               trips={trips}
               onViewReceipt={handleViewReceipt}
+              netWorthHistory={netWorth?.history}
+              netWorthCurrency={netWorth?.currency}
+              onPickDay={(date) => {
+                setFilterMode('custom');
+                setCustomStartDate(date);
+                setCustomEndDate(date);
+                setView('list');
+              }}
             />
             </Suspense>
           )}
@@ -919,6 +1159,8 @@ const App = () => {
               loading={loading}
               exportUrl={exportUrl}
               updateExportUrl={updateExportUrl}
+              scriptToken={scriptToken}
+              updateScriptToken={updateScriptToken}
               allExpenses={allExpenses}
               downloadCsv={downloadCsv}
               parseCsvAndRestore={parseCsvAndRestore}
@@ -939,7 +1181,15 @@ const App = () => {
               trips={trips}
               updateTrips={updateTrips}
               allAvailableTags={allAvailableTags}
-              recurringProps={{ rules: recurringRules, onAdd: addRule, onToggle: toggleRule, onDelete: deleteRule }}
+              recurringProps={{ rules: recurringRules, onAdd: addRule, onToggle: toggleRule, onDelete: deleteRule, suggestions: recurringSuggestions, onDismissSuggestion: dismissSuggestion }}
+              accounts={accounts}
+              updateAccounts={saveAccounts}
+              onImportStatement={importStatement}
+              accountProps={{ defaultAccountId, onSetDefault: updateDefaultAccountId, suggestions: accountSuggestions, onAddSuggestion: addSuggestedAccount, onDismissSuggestion: dismissAccountSuggestion }}
+              categoryRules={categoryRules}
+              updateCategoryRules={updateCategoryRules}
+              householdProps={{ householdId, household, userId: user?.uid ?? null, onCreate: createHousehold, onJoin: joinHousehold, onLeave: leaveHousehold, onRemove: removeHouseholdMember }}
+              appLock={{ supported: appLockSupported, enabled: appLock.enabled, onEnable: appLock.enable, onDisable: appLock.disable }}
               smsInboxProps={{ inboxUrl: smsInboxUrl, pendingCount: smsMessages.length, onEnable: enableInbox, onDisable: disableInbox }}
               gmailSyncProps={{
                 isAuthenticated: isGmailAuthenticated,
@@ -982,10 +1232,10 @@ const App = () => {
 
         {/* Navigation */}
         {view !== 'add' && <nav className="bg-white border-t border-gray-200 sticky bottom-0 z-10 pb-[env(safe-area-inset-bottom)]">
-          <div className="max-w-4xl mx-auto flex justify-around items-center p-3">
+          <div className="max-w-4xl mx-auto flex justify-around items-center px-1 py-3">
             <button
               onClick={() => setView('list')}
-              className={`flex flex-col items-center px-4 py-2 rounded-lg transition ${view === 'list' ? 'bg-indigo-100 text-indigo-700' : 'text-gray-600 hover:bg-gray-100'
+              className={`flex flex-col items-center px-2 py-2 rounded-lg transition ${view === 'list' ? 'bg-indigo-100 text-indigo-700' : 'text-gray-600 hover:bg-gray-100'
                 }`}
             >
               <DollarSign className="w-6 h-6" />
@@ -994,7 +1244,7 @@ const App = () => {
 
             <button
               onClick={() => setView('add')}
-              className="flex flex-col items-center px-6 py-2 bg-indigo-600 text-white rounded-full shadow-lg hover:bg-indigo-700 transition transform hover:scale-105"
+              className="flex flex-col items-center px-4 py-2 bg-indigo-600 text-white rounded-full shadow-lg hover:bg-indigo-700 transition transform hover:scale-105"
             >
               <PlusCircle className="w-7 h-7" />
               <span className="text-xs mt-1">Add</span>
@@ -1002,7 +1252,7 @@ const App = () => {
 
             <button
               onClick={() => setView('stats')}
-              className={`flex flex-col items-center px-4 py-2 rounded-lg transition ${view === 'stats' ? 'bg-indigo-100 text-indigo-700' : 'text-gray-600 hover:bg-gray-100'
+              className={`flex flex-col items-center px-2 py-2 rounded-lg transition ${view === 'stats' ? 'bg-indigo-100 text-indigo-700' : 'text-gray-600 hover:bg-gray-100'
                 }`}
             >
               <Calendar className="w-6 h-6" />
@@ -1010,8 +1260,17 @@ const App = () => {
             </button>
 
             <button
+              onClick={() => setView('money')}
+              className={`flex flex-col items-center px-2 py-2 rounded-lg transition ${view === 'money' ? 'bg-indigo-100 text-indigo-700' : 'text-gray-600 hover:bg-gray-100'
+                }`}
+            >
+              <Wallet className="w-6 h-6" />
+              <span className="text-xs mt-1">Money</span>
+            </button>
+
+            <button
               onClick={() => setView('settings')}
-              className={`flex flex-col items-center px-4 py-2 rounded-lg transition ${view === 'settings' ? 'bg-indigo-100 text-indigo-700' : 'text-gray-600 hover:bg-gray-100'
+              className={`flex flex-col items-center px-2 py-2 rounded-lg transition ${view === 'settings' ? 'bg-indigo-100 text-indigo-700' : 'text-gray-600 hover:bg-gray-100'
                 }`}
             >
               <Settings className="w-6 h-6" />
@@ -1023,16 +1282,15 @@ const App = () => {
         <TransactionReviewModal
           isOpen={reviewSource !== null}
           mode={reviewSource || 'gmail'}
-          transactions={reviewSource === 'sms' ? smsTransactions : parsedTransactions}
+          transactions={reviewTransactions}
           availableTags={allAvailableTags}
+          accounts={accounts}
           onClose={() => setReviewSource(null)}
           onImport={handleImportTransactions}
-          onUpdateTransaction={(index, updates) => {
-            // Functional update: "Select all" calls this once per row in the same tick
-            const update = (prev: ParsedTransaction[]) => prev.map((t, i) => (i === index ? { ...t, ...updates } : t));
-            if (reviewSource === 'sms') setSmsTransactions(update);
-            else setParsedTransactions(update);
-          }}
+          onUpdateTransaction={updateReviewTransaction}
+          accountSuggestions={accountSuggestions}
+          onAddAccount={addSuggestedAccount}
+          onDismissAccount={dismissAccountSuggestion}
         />
         <ReceiptViewer url={receiptViewUrl} onClose={closeReceiptView} />
       </div>

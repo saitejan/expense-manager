@@ -3,17 +3,27 @@
  * Handles proper escaping and date parsing
  */
 
-import type { Expense } from '../../types';
+import type { AccountHint, Expense, Split } from '../../types';
 import { CSV_HEADERS } from '../../constants/csv.ts';
 
 /** Quotes a text field; doubled quotes escape quotes inside it */
 const quote = (value: string) => `"${value.replace(/"/g, '""')}"`;
 
 /**
+ * Text that a spreadsheet could run as a formula starts with = + - @ tab or CR. Such text gets a leading '.
+ * Descriptions, notes and tags can come from bank emails and SMS that a stranger wrote.
+ * Text that already starts with ' before such a character gets one more ', so the import gives back the same text.
+ */
+const FORMULA_START = /^'*[=+\-@\t\r]/;
+const text = (value: string) => quote(FORMULA_START.test(value) ? `'${value}` : value);
+/** Reverses `text` on import: removes one ' only when a formula character (or more ') follows it */
+const untext = (value: string) => (value.startsWith("'") && FORMULA_START.test(value.slice(1)) ? value.slice(1) : value);
+
+/**
  * Splits CSV text into rows of fields (RFC 4180).
  * Quoted fields may hold commas, doubled quotes and line breaks.
  */
-const parseCsvRows = (csv: string): string[][] => {
+export const parseCsvRows = (csv: string): string[][] => {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = '';
@@ -55,20 +65,27 @@ const parseCsvRows = (csv: string): string[][] => {
 export const convertToCsv = (data: Expense[]): string => {
   const headers = CSV_HEADERS.join(',') + '\n';
   const rows = data.map(e => [
-    e.id || '',
-    e.userId,
+    text(e.id || ''), // push keys start with '-'
+    text(e.userId),
     e.amount.toString(),
     e.currency,
     e.amountINR?.toString() || '0',
     e.amountUSD?.toString() || '0',
-    quote(e.description),
-    quote(e.tag),
+    text(e.description),
+    text(e.tag),
     e.timestamp.toISOString(),
     e.dateStr,
     e.timeStr,
     e.syncStatus,
     e.type || 'debit',
-    quote(e.tripId || ''),
+    text(e.tripId || ''),
+    text(e.accountId || ''),
+    text(e.toAccountId || ''),
+    text(e.note || ''),
+    quote(e.splits?.length ? JSON.stringify(e.splits) : ''),
+    quote(e.accountHint ? JSON.stringify(e.accountHint) : ''),
+    text(e.person || ''),
+    e.personAmount?.toString() || '',
   ].join(',')).join('\n');
 
   return headers + rows;
@@ -82,15 +99,34 @@ export const convertToCsv = (data: Expense[]): string => {
  * @throws Error if CSV format is invalid
  */
 export const parseCsv = (csv: string): Expense[] => {
-  const lines = parseCsvRows(csv.trim());
+  const lines = parseCsvRows(csv.trim()).map(row => row.map(untext));
   if (lines.length < 2) return [];
 
   const headers = lines[0].map(h => h.trim());
   // Allow old CSV format without amountINR/amountUSD
   const hasBaseAmounts = headers.includes('amountINR') && headers.includes('amountUSD');
   // Columns added later; older backups simply don't have them
-  const typeIndex = headers.indexOf('type');
-  const tripIdIndex = headers.indexOf('tripId');
+  const column = (row: string[], name: string) => {
+    const index = headers.indexOf(name);
+    return index >= 0 ? row[index]?.trim() || '' : '';
+  };
+  const parseSplits = (text: string): Split[] | undefined => {
+    try {
+      const splits = text ? JSON.parse(text) : null;
+      return Array.isArray(splits) && splits.every(s => typeof s?.tag === 'string' && s.amount > 0) ? splits : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
+  const parseHint = (text: string): AccountHint | undefined => {
+    try {
+      const hint = text ? JSON.parse(text) : null;
+      return hint && /^\d{4}$/.test(hint.last4) ? hint : undefined;
+    } catch {
+      return undefined;
+    }
+  };
 
   const data: Expense[] = [];
   for (let i = 1; i < lines.length; i++) {
@@ -128,8 +164,15 @@ export const parseCsv = (csv: string): Expense[] => {
         dateStr: row[dateStrIndex],
         timeStr: row[timeStrIndex],
         syncStatus: row[syncStatusIndex] === 'synced' ? 'synced' : 'pending',
-        ...(typeIndex >= 0 && row[typeIndex]?.trim() === 'credit' ? { type: 'credit' as const } : {}),
-        ...(tripIdIndex >= 0 && row[tripIdIndex]?.trim() ? { tripId: row[tripIdIndex].trim() } : {}),
+        ...(['credit', 'transfer', 'refund'].includes(column(row, 'type')) ? { type: column(row, 'type') as Expense['type'] } : {}),
+        ...(column(row, 'tripId') ? { tripId: column(row, 'tripId') } : {}),
+        ...(column(row, 'accountId') ? { accountId: column(row, 'accountId') } : {}),
+        ...(column(row, 'toAccountId') ? { toAccountId: column(row, 'toAccountId') } : {}),
+        ...(column(row, 'note') ? { note: column(row, 'note') } : {}),
+        ...(parseSplits(column(row, 'splits')) ? { splits: parseSplits(column(row, 'splits')) } : {}),
+        ...(parseHint(column(row, 'accountHint')) ? { accountHint: parseHint(column(row, 'accountHint')) } : {}),
+        ...(column(row, 'person') ? { person: column(row, 'person').slice(0, 60) } : {}),
+        ...(parseFloat(column(row, 'personAmount')) > 0 ? { personAmount: parseFloat(column(row, 'personAmount')) } : {}),
       });
     }
   }

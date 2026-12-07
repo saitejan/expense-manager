@@ -4,8 +4,9 @@
  */
 
 import type { ParsedTransaction } from '../../types/gmail';
-import { findMatchingPattern, AMOUNT_PATTERNS } from './transactionPatterns';
-import { suggestTag } from './tagMapper';
+import { findMatchingPattern, AMOUNT_PATTERNS } from './transactionPatterns.ts';
+import { suggestTag } from './tagMapper.ts';
+import { detectBank, isCardAlert } from '../../utils/accounts.ts';
 
 /**
  * Parse amount from text, removing commas and converting to number
@@ -18,8 +19,12 @@ const parseAmount = (amountStr: string): number => {
 /**
  * Determine transaction type (debit or credit)
  */
-const determineTransactionType = (subject: string, body: string): 'debit' | 'credit' => {
+const determineTransactionType = (subject: string, body: string): 'debit' | 'credit' | 'refund' => {
     const combinedText = `${subject} ${body}`.toLowerCase();
+
+    // Money back for a purchase reduces spending instead of counting as income.
+    // Debit alerts can mention refunds in their footer. So a debit word rules out a refund.
+    if (/\b(refund|refunded|reversal|reversed)\b/.test(combinedText) && !/\b(debited|spent|withdrawn|purchase)\b/.test(combinedText)) return 'refund';
 
     const debitKeywords = ['debited', 'deducted', 'paid', 'spent', 'withdrawn', 'purchase', 'payment'];
     const creditKeywords = ['credited', 'received', 'refund', 'cashback', 'reward'];
@@ -54,6 +59,31 @@ const cleanMerchant = (merchant: string): string =>
         .replace(/\s+/g, ' ')
         .trim();
 
+/** "A/c XX1234", "Card ending 1234", "a/c no. ****1234" → "1234" */
+export const extractAccountLast4 = (text: string): string | undefined =>
+    text.match(/\b(?:a\/c|acct|account|card)(?:\s*(?:no\.?|number|ending(?:\s+(?:in|with))?))?[\s:.-]*(?:[x*]+|\.\.+)?\s*(\d{4})\b/i)?.[1];
+
+// A dash before a space or the currency is a separator ("Avl Bal-Rs.500"). A minus directly before the digits makes the value negative.
+const BALANCE_AMOUNT = String.raw`\s*(?:is\b|[:=])?\s*(?:-(?=\s|rs|inr|₹))?\s*(-(?=\d))?\s*(?:(?:rs\.?|inr|₹)\s*)?(-)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)`;
+const BALANCE_PATTERNS = [
+    // "Avl Bal: INR 12,345.67", "Available balance is Rs 1,234.50", "A/c bal Rs.500", "Clr Bal -123"
+    new RegExp(String.raw`\b(?:avl|avbl|avail|available|a\/c|acct|account|clr|clear)\.?\s*bal(?:ance)?\b` + BALANCE_AMOUNT, 'i'),
+    // A bare "Bal" only with a colon: "Bal:Rs.500". "balance of" in other text does not match.
+    new RegExp(String.raw`\bbal(?:ance)?\s*:` + BALANCE_AMOUNT, 'i'),
+];
+
+/** Balance after the transaction, from "Avl Bal: INR 1,23,456.78". A minus directly before the digits makes it negative. */
+export const extractBalance = (text: string): number | undefined => {
+    for (const pattern of BALANCE_PATTERNS) {
+        const match = text.match(pattern);
+        if (!match) continue;
+        const value = parseAmount(match[3]);
+        if (!Number.isFinite(value)) continue;
+        return match[1] || match[2] ? -value : value;
+    }
+    return undefined;
+};
+
 /**
  * Extract merchant name from email body
  */
@@ -75,9 +105,15 @@ export const parseTransactionEmail = (email: {
     subject: string;
     body: string;
     date: number;
+    /** Sender address, e.g. "alerts@hdfcbank.net" */
+    from?: string;
 }): ParsedTransaction | null => {
     try {
-        const { id, subject, body, date } = email;
+        const { id, date, from } = email;
+        // Bound the text: the regexes below backtrack, and a hostile email could be megabytes long.
+        // Bank alerts put the amount, merchant and balance near the top.
+        const subject = email.subject.slice(0, 300);
+        const body = email.body.slice(0, 4000);
 
         // Find matching pattern
         const pattern = findMatchingPattern(subject, body);
@@ -108,6 +144,7 @@ export const parseTransactionEmail = (email: {
 
         // Determine currency
         const currency = pattern.currencySymbol || 'INR';
+        const balanceAfter = extractBalance(body);
 
         return {
             emailId: id,
@@ -118,6 +155,10 @@ export const parseTransactionEmail = (email: {
             transactionType,
             timestamp: date,
             merchantName,
+            accountLast4: extractAccountLast4(`${subject} ${body}`),
+            bank: detectBank(`${subject} ${body}`, from),
+            cardAlert: isCardAlert(`${subject} ${body}`),
+            ...(balanceAfter !== undefined ? { balanceAfter } : {}),
             rawEmailSubject: subject,
             selected: true, // Default to selected for import
         };
@@ -137,6 +178,7 @@ export const parseTransactionEmails = (emails: Array<{
     subject: string;
     body: string;
     date: number;
+    from?: string;
 }>): ParsedTransaction[] => {
     const transactions: ParsedTransaction[] = [];
 

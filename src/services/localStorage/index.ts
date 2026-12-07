@@ -5,7 +5,7 @@
 
 import React from 'react';
 import type { Expense } from '../../types';
-import { LOCAL_STORAGE_KEY } from '../../constants';
+import { LOCAL_STORAGE_KEY, THEME_KEY, EXCHANGE_RATES_KEY } from '../../constants';
 
 /**
  * Loads all expenses from LocalStorage and separates them into synced and pending arrays
@@ -50,5 +50,20 @@ export const saveAllExpensesToLocalStorage = (synced: Expense[], pending: Expens
     localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(dataToStore));
   } catch (error) {
     console.error("Error saving to localStorage:", error);
+  }
+};
+
+/** Per-device keys that hold no user data. Sign-out keeps them. */
+const DEVICE_KEYS: string[] = [THEME_KEY, EXCHANGE_RATES_KEY];
+
+/**
+ * Removes this app's user data from localStorage: every `moneytrack_` key (expenses, settings, export URL,
+ * accounts, budgets, trips, aliases, rules, net worth, dismissed lists, app lock), the Gmail keys and the Google token.
+ * New `moneytrack_` keys are covered without a change here. Theme and exchange rates stay.
+ */
+export const clearAppStorage = () => {
+  for (const key of Object.keys(localStorage)) {
+    if (DEVICE_KEYS.includes(key)) continue;
+    if (key.startsWith('moneytrack_') || key.startsWith('expense_gmail_') || key === 'google_access_token') localStorage.removeItem(key);
   }
 };
