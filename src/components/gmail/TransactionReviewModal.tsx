@@ -214,6 +214,12 @@ export const TransactionReviewModal: React.FC<TransactionReviewModalProps> = ({
                                                 )}
                                             </div>
 
+                                            {transaction.upcoming && (
+                                                <p className="mt-2 text-xs font-medium text-amber-700 flex items-center gap-1">
+                                                    <AlertTriangle size={14} /> Upcoming debit notice, not a payment yet. The real debit alert comes later.
+                                                </p>
+                                            )}
+
                                             {transaction.duplicateOf && (
                                                 <p className="mt-2 text-xs font-medium text-amber-700 flex items-center gap-1">
                                                     <AlertTriangle size={14} /> Possible duplicate of {transaction.duplicateOf}

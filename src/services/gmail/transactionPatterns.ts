@@ -232,7 +232,7 @@ export const findMatchingPattern = (subject: string, body?: string): Transaction
         const genericPattern = ALL_TRANSACTION_PATTERNS.find(p => p.name === 'Generic Transaction');
         if (genericPattern) {
             const hasTransactionKeywords = [
-                /debited/i, /credited/i, /transaction/i, /payment/i, /Google Pay/i, /PhonePe/i, /Paytm/i
+                /debited/i, /credited/i, /\b(?:a|has a)\s+(?:debit|credit)\s+(?:by|of)\b/i, /transaction/i, /payment/i, /Google Pay/i, /PhonePe/i, /Paytm/i
             ].some(regex => regex.test(body));
 
             if (hasTransactionKeywords) return genericPattern;

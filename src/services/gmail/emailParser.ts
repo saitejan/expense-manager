@@ -27,7 +27,10 @@ const determineTransactionType = (subject: string, body: string): 'debit' | 'cre
     if (/\b(refund|refunded|reversal|reversed)\b/.test(combinedText) && !/\b(debited|spent|withdrawn|purchase)\b/.test(combinedText)) return 'refund';
 
     const debitKeywords = ['debited', 'deducted', 'paid', 'spent', 'withdrawn', 'purchase', 'payment'];
-    const creditKeywords = ['credited', 'received', 'refund', 'cashback', 'reward'];
+    // "has a credit by NEFT" (SBI); "credit card" stays out
+    if (/\b(?:a|has a)\s+credit\s+(?:by|of)\b/.test(combinedText) && !/\bdebit/.test(combinedText)) return 'credit';
+
+    const creditKeywords = ['credited', 'deposited', 'received', 'refund', 'cashback', 'reward'];
 
     const hasDebit = debitKeywords.some(keyword => combinedText.includes(keyword));
     const hasCredit = creditKeywords.some(keyword => combinedText.includes(keyword));
@@ -44,6 +47,8 @@ const FALLBACK_MERCHANT_PATTERNS = [
     /\b(?:to|at)\s+(?:VPA\s+)?([A-Za-z0-9._-]+)@[A-Za-z]+/i, // UPI id: "to VPA zomato@ybl", "to swiggy@icici"
     /UPI\/P2[AM]\/\d+\/([^/\s]+)/i, // Axis: "UPI/P2M/123456/SWIGGY"
     /;\s*([A-Za-z0-9 .&'-]+?)\s+credited/i, // ICICI: "on 23-Oct-26; SWIGGY credited"
+    /\b(?:debit|credit)\s+by\s+([A-Za-z][A-Za-z0-9 .&'-]*?)(?=\s+(?:of|on|for)\b|[,;.]|$)/i, // SBI: "has a debit by NACH of Rs …"
+    /\btowards\s+([A-Za-z][A-Za-z0-9 .&'-]*?)(?=\s+(?:on|via|ref|upi)\b|[,;]|\.(?:\s|$)|$)/i, // "towards SIP", "towards NACH ICCL"
     /\bfor\s+(?!rs\b|rs\.|inr\b|₹)([A-Za-z][A-Za-z0-9 .&'-]*?)(?=\s+(?:on|via|ref|upi|using)\b|[,;]|\.(?:\s|$)|$)/i, // "debited for swiggy"
     // Card/UPI names with symbols the bank patterns reject: "At ..KHT MOTORS MAHAD_ On", "at\nCAS*INNOVAT."
     /\b(?:at|to)\s+([A-Za-z0-9.*_&'\- ]+?)(?=\s+(?:on|ref|refno|via|using|dated|upi)\b|\s*\n|\.?\s*$)/i,
@@ -53,15 +58,30 @@ const FALLBACK_MERCHANT_PATTERNS = [
 const cleanMerchant = (merchant: string): string =>
     merchant
         .replace(/^VPA\s+/i, '')
+        .replace(/\s+(?:ref|refno|upi)\b.*$/i, '') // "NETFLIX Ref No 6345…" → "NETFLIX"
         .replace(/@[A-Za-z]+$/, '')
         .replace(/(?<=[A-Za-z])\d{4,}$/, '') // terminal/store id glued to the name
         .replace(/^[\s.*_-]+|[\s.,;:*_-]+$/g, '')
         .replace(/\s+/g, ' ')
         .trim();
 
-/** "A/c XX1234", "Card ending 1234", "a/c no. ****1234" → "1234" */
+/**
+ * Pre-debit and reminder notices: "Rs 5000 will be debited on 10-Dec towards SIP", "NACH … will be presented",
+ * "premium of Rs 12,000 is due". They name an amount but no money has moved yet.
+ */
+export const isUpcomingDebit = (text: string): boolean => {
+    const t = text.slice(0, 4000);
+    if (/\bpre[- ]?debit\b|\b(?:will|would|shall|to)\s+be\s+(?:auto[- ]?)?(?:debited|deducted|presented|charged|collected|paid)\b|\b(?:is|are|falls?)\s+due\b|\bscheduled\s+(?:for|on)\b|\bupcoming\b|\breminder\b/i.test(t)) return true;
+    // "due on/by/date" alone also appears in receipts ("Thank you for the payment … next due date …")
+    return /\bdue\s+(?:on|by|date)\b/i.test(t) && !/\b(?:debited|spent|paid|payment of|credited|received|withdrawn)\b/i.test(t);
+};
+
+/** "A/c XX1234", "Card ending 1234", "a/c no. ****1234" → "1234". ICICI masks all but 3: "Acct XX234" → "234". */
 export const extractAccountLast4 = (text: string): string | undefined =>
-    text.match(/\b(?:a\/c|acct|account|card)(?:\s*(?:no\.?|number|ending(?:\s+(?:in|with))?))?[\s:.-]*(?:[x*]+|\.\.+)?\s*(\d{4})\b/i)?.[1];
+    text.match(/\b(?:a\/c|acct|account|card)(?:\s*(?:no\.?|number|ending(?:\s+(?:in|with))?))?[\s:.-]*(?:[x*]+\d*?|\.\.+)?\s*(\d{4})\b/i)?.[1]
+    ?? text.match(/\b(?:a\/c|acct|account)\s*(?:no\.?\s*)?[x*]+(\d{3})\b/i)?.[1]
+    // "ac xx222" without the slash: only with a mask, so "AC repair 1500" does not match
+    ?? text.match(/\bac\s*(?:no\.?\s*)?[x*]+(\d{3,4})\b/i)?.[1];
 
 // A dash before a space or the currency is a separator ("Avl Bal-Rs.500"). A minus directly before the digits makes the value negative.
 const BALANCE_AMOUNT = String.raw`\s*(?:is\b|[:=])?\s*(?:-(?=\s|rs|inr|₹))?\s*(-(?=\d))?\s*(?:(?:rs\.?|inr|₹)\s*)?(-)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)`;
@@ -90,7 +110,8 @@ export const extractBalance = (text: string): number | undefined => {
 const extractMerchant = (body: string, pattern: RegExp | undefined): string | undefined => {
     for (const regex of [pattern, ...FALLBACK_MERCHANT_PATTERNS]) {
         const merchant = regex && body.match(regex)?.[1];
-        if (merchant && cleanMerchant(merchant)) return cleanMerchant(merchant);
+        // "from ac xx222" names the account, not the payee
+        if (merchant && cleanMerchant(merchant) && !/^(?:a\/?c|acct|account|card)\b/i.test(cleanMerchant(merchant))) return cleanMerchant(merchant);
     }
     return undefined;
 };
@@ -127,6 +148,9 @@ export const parseTransactionEmail = (email: {
             || body.match(/\b(?:debited|credited)\s+(?:by|for|with)\s+([0-9,]+(?:\.[0-9]+)?)/i);
         if (!amountMatch || !amountMatch[1]) return null;
 
+        // "credited with 500 reward points" is not money
+        if (/^\s*(?:reward\s+)?points?\b/i.test(body.slice((amountMatch.index ?? 0) + amountMatch[0].length))) return null;
+
         const amount = parseAmount(amountMatch[1]);
         if (isNaN(amount) || amount <= 0) return null;
 
@@ -160,7 +184,8 @@ export const parseTransactionEmail = (email: {
             cardAlert: isCardAlert(`${subject} ${body}`),
             ...(balanceAfter !== undefined ? { balanceAfter } : {}),
             rawEmailSubject: subject,
-            selected: true, // Default to selected for import
+            // A pre-debit notice is shown but not selected: the real debit alert comes later
+            ...(isUpcomingDebit(`${subject} ${body}`) ? { upcoming: true, selected: false } : { selected: true }),
         };
     } catch (error) {
         console.error('Error parsing transaction email:', error);
