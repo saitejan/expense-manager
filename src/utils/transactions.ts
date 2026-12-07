@@ -80,11 +80,15 @@ export const applyCategoryRules = (transactions: ParsedTransaction[], rules: Cat
     };
   });
 
+/** True when an account's last 4 digits end with the alert's digits. ICICI alerts give only 3 ("XX234"). */
+export const matchesLast4 = (accountLast4: string | undefined, alertDigits: string | undefined): boolean =>
+  !!accountLast4 && !!alertDigits && accountLast4.endsWith(alertDigits);
+
 /** Picks the account whose last 4 digits the alert mentions */
 export const applyAccounts = (transactions: ParsedTransaction[], accounts: Record<string, Account>): ParsedTransaction[] =>
   transactions.map(t => {
     if (t.accountId || !t.accountLast4) return t;
-    const match = Object.entries(accounts).find(([, a]) => !a.closed && a.last4 === t.accountLast4);
+    const match = Object.entries(accounts).find(([, a]) => !a.closed && matchesLast4(a.last4, t.accountLast4));
     return match ? { ...t, accountId: match[0] } : t;
   });
 

@@ -14,7 +14,7 @@ import { parseStatementCsv, parseStatementDate, cleanNarration } from '../src/ut
 import { buildIcs, monthlyRule } from '../src/utils/calendar.ts';
 import { guessColumns, parseHoldings, groupHoldings, holdingGain, weightedXirr } from '../src/utils/netWorth.ts';
 import { defaultStatsMonth, monthSummary, spendCalendar } from '../src/utils/summary.ts';
-import { matchCategoryRule, applyCategoryRules, applyAccounts, applyTransferHints, ruleKeyFromDescription, ruleForTagFix, entriesToRetag, bulkEdit } from '../src/utils/transactions.ts';
+import { matchCategoryRule, applyCategoryRules, applyAccounts, applyTransferHints, ruleKeyFromDescription, ruleForTagFix, entriesToRetag, bulkEdit, matchesLast4 } from '../src/utils/transactions.ts';
 import { detectBank, isCardAlert, suggestAccounts, entriesForLast4, pickAccount, applyAlertBalances } from '../src/utils/accounts.ts';
 import { extractAccountLast4, parseTransactionEmail, extractBalance } from '../src/services/gmail/emailParser.ts';
 
@@ -510,3 +510,12 @@ const hostileBody = 'Rs.450 debited from A/c XX1234 at ' + 'a '.repeat(200_000) 
 assert.equal(parseTransactionEmail({ id: 'h', subject: 'debited '.repeat(100_000), body: hostileBody, date: 0 })?.amount, 450);
 
 console.log('selfcheck ok');
+
+// Real bank SMS formats sent by the iPhone Shortcut
+const smsParse = (text: string) => parseTransactionEmail({ id: 's', subject: text, body: text, date: 0 });
+assert.equal(smsParse('Update! INR 85,000.00 deposited in HDFC Bank A/c XX1234 on 01-DEC-26 for NEFT Cr-ACME CORP SALARY.')?.transactionType, 'credit');
+assert.equal(smsParse('ICICI Bank Acct XX234 debited for Rs 1,200.00 on 07-Dec-26; UBER INDIA credited. UPI:634512345678.')?.accountLast4, '234');
+assert.equal(smsParse('Your A/c XX1234 credited with 500 reward points. Redeem now!'), null);
+assert.equal(smsParse('Dear SBI UPI User, ur A/cX1234 debited by Rs.99.00 on 07Dec26 transfer to NETFLIX Ref No 634512345678. -SBI')?.description, 'NETFLIX');
+assert.equal(smsParse('Sent Rs.250.00 From HDFC Bank A/C *1234 To ZOMATO On 07/12/26 Ref 634512345678')?.amount, 250);
+assert.ok(matchesLast4('1234', '234') && matchesLast4('1234', '1234') && !matchesLast4('1234', '235') && !matchesLast4(undefined, '234'));

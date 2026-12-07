@@ -17,7 +17,7 @@ import { getReceipt, updateExpensesInFirebase, deleteExpensesFromFirebase } from
 import { spendFactor, hasTag, investedShare, incomeShare, buildSplits } from '../utils/money';
 import { defaultStatsMonth } from '../utils/summary';
 import { parseSearch, matchesSearch, hasDateFilter } from '../utils/search';
-import { findPossibleDuplicate, matchCategoryRule, ruleForTagFix, entriesToRetag } from '../utils/transactions';
+import { findPossibleDuplicate, matchCategoryRule, ruleForTagFix, entriesToRetag, matchesLast4 } from '../utils/transactions';
 import type { AlertBalance } from '../utils/accounts';
 import { extractAccountLast4 } from '../services/gmail/emailParser';
 
@@ -365,7 +365,7 @@ export const useExpenses = ({
     const rule = matchCategoryRule(`${parsed.merchantName || ''} ${parsed.description}`, categoryRules);
     const tag = rule?.tag || guessTag(parsed.description, allExpenses) || parsed.suggestedTag;
     const last4 = extractAccountLast4(text.slice(0, 4000)); // bounded like the parser
-    const accountId = Object.entries(accounts).find(([, a]) => !a.closed && last4 && a.last4 === last4)?.[0];
+    const accountId = Object.entries(accounts).find(([, a]) => !a.closed && matchesLast4(a.last4, last4))?.[0];
     // Without a matched account, the balance belongs to no account the form can hold
     if (accountId && parsed.balanceAfter !== undefined) pastedBalanceRef.current = { balance: parsed.balanceAfter, accountId };
     setForm(prev => ({

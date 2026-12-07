@@ -27,7 +27,7 @@ const determineTransactionType = (subject: string, body: string): 'debit' | 'cre
     if (/\b(refund|refunded|reversal|reversed)\b/.test(combinedText) && !/\b(debited|spent|withdrawn|purchase)\b/.test(combinedText)) return 'refund';
 
     const debitKeywords = ['debited', 'deducted', 'paid', 'spent', 'withdrawn', 'purchase', 'payment'];
-    const creditKeywords = ['credited', 'received', 'refund', 'cashback', 'reward'];
+    const creditKeywords = ['credited', 'deposited', 'received', 'refund', 'cashback', 'reward'];
 
     const hasDebit = debitKeywords.some(keyword => combinedText.includes(keyword));
     const hasCredit = creditKeywords.some(keyword => combinedText.includes(keyword));
@@ -53,15 +53,17 @@ const FALLBACK_MERCHANT_PATTERNS = [
 const cleanMerchant = (merchant: string): string =>
     merchant
         .replace(/^VPA\s+/i, '')
+        .replace(/\s+(?:ref|refno|upi)\b.*$/i, '') // "NETFLIX Ref No 6345…" → "NETFLIX"
         .replace(/@[A-Za-z]+$/, '')
         .replace(/(?<=[A-Za-z])\d{4,}$/, '') // terminal/store id glued to the name
         .replace(/^[\s.*_-]+|[\s.,;:*_-]+$/g, '')
         .replace(/\s+/g, ' ')
         .trim();
 
-/** "A/c XX1234", "Card ending 1234", "a/c no. ****1234" → "1234" */
+/** "A/c XX1234", "Card ending 1234", "a/c no. ****1234" → "1234". ICICI masks all but 3: "Acct XX234" → "234". */
 export const extractAccountLast4 = (text: string): string | undefined =>
-    text.match(/\b(?:a\/c|acct|account|card)(?:\s*(?:no\.?|number|ending(?:\s+(?:in|with))?))?[\s:.-]*(?:[x*]+|\.\.+)?\s*(\d{4})\b/i)?.[1];
+    text.match(/\b(?:a\/c|acct|account|card)(?:\s*(?:no\.?|number|ending(?:\s+(?:in|with))?))?[\s:.-]*(?:[x*]+|\.\.+)?\s*(\d{4})\b/i)?.[1]
+    ?? text.match(/\b(?:a\/c|acct|account)\s*(?:no\.?\s*)?[x*]+(\d{3})\b/i)?.[1];
 
 // A dash before a space or the currency is a separator ("Avl Bal-Rs.500"). A minus directly before the digits makes the value negative.
 const BALANCE_AMOUNT = String.raw`\s*(?:is\b|[:=])?\s*(?:-(?=\s|rs|inr|₹))?\s*(-(?=\d))?\s*(?:(?:rs\.?|inr|₹)\s*)?(-)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)`;
@@ -126,6 +128,9 @@ export const parseTransactionEmail = (email: {
             || body.match(/\b([0-9][0-9,]*(?:\.[0-9]+)?)\s*(?:rs\.?|inr|₹)(?![a-z])/i) // "10inr", "450 INR"
             || body.match(/\b(?:debited|credited)\s+(?:by|for|with)\s+([0-9,]+(?:\.[0-9]+)?)/i);
         if (!amountMatch || !amountMatch[1]) return null;
+
+        // "credited with 500 reward points" is not money
+        if (/^\s*(?:reward\s+)?points?\b/i.test(body.slice((amountMatch.index ?? 0) + amountMatch[0].length))) return null;
 
         const amount = parseAmount(amountMatch[1]);
         if (isNaN(amount) || amount <= 0) return null;

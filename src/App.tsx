@@ -46,7 +46,7 @@ import { getExchangeRates, convertToBaseAmounts } from './services/exchangeRate'
 // Utils
 import { showModal } from './utils';
 import { saveFile, pickTextFile } from './utils/files';
-import { markPossibleDuplicates, applyMerchantAliases, learnMerchantAliases, applyCategoryRules, applyAccounts, applyTransferHints } from './utils/transactions';
+import { markPossibleDuplicates, applyMerchantAliases, learnMerchantAliases, applyCategoryRules, applyAccounts, applyTransferHints, matchesLast4 } from './utils/transactions';
 import { detectRecurring } from './utils/subscriptions';
 import { parseStatementCsv } from './utils/statement';
 import { callScript } from './utils/netWorth';
@@ -351,7 +351,7 @@ const App = () => {
     const linked = hintedEntries(next);
     if (!isOnline && linked.some(e => e.syncStatus !== 'pending')) return Promise.reject(new Error(OFFLINE_LINK));
     reviewTransactions.forEach((t, index) => {
-      const id = t.accountId || !t.accountLast4 ? undefined : Object.keys(next).find(k => !next[k].closed && next[k].last4 === t.accountLast4);
+      const id = t.accountId || !t.accountLast4 ? undefined : Object.keys(next).find(k => !next[k].closed && matchesLast4(next[k].last4, t.accountLast4));
       if (id) updateReviewTransaction(index, { accountId: id });
     });
     if (linked.length) updateExpenses(linked).catch((error: Error) => showModal('Accounts', `Could not link entries: ${error.message}`));
@@ -874,8 +874,9 @@ const App = () => {
           ...(transaction.accountId ? { accountId: transaction.accountId } : {}),
           ...(transaction.transactionType === 'transfer' && transaction.toAccountId ? { toAccountId: transaction.toAccountId } : {}),
           // Kept so that adding the account later links this entry
-          ...(!transaction.accountId && transaction.accountLast4 ? {
-            accountHint: { last4: transaction.accountLast4, ...(transaction.bank ? { bank: transaction.bank } : {}), ...(transaction.cardAlert ? { card: true } : {}) },
+          // Only a full 4-digit number can name a new account (3-digit ICICI alerts can't)
+          ...(!transaction.accountId && /^\d{4}$/.test(transaction.accountLast4 || '') ? {
+            accountHint: { last4: transaction.accountLast4!, ...(transaction.bank ? { bank: transaction.bank } : {}), ...(transaction.cardAlert ? { card: true } : {}) },
           } : {}),
         };
 
