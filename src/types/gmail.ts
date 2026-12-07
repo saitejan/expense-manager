@@ -37,6 +37,8 @@ export interface ParsedTransaction {
     toAccountId?: string;
     /** Description of an existing expense that looks like the same transaction */
     duplicateOf?: string;
+    /** A notice of a future debit (pre-debit, mandate, due date), not a payment. The real debit alert comes later. */
+    upcoming?: boolean;
 }
 
 export interface GmailAuthState {

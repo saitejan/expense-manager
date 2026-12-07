@@ -16,7 +16,7 @@ import { guessColumns, parseHoldings, groupHoldings, holdingGain, weightedXirr }
 import { defaultStatsMonth, monthSummary, spendCalendar } from '../src/utils/summary.ts';
 import { matchCategoryRule, applyCategoryRules, applyAccounts, applyTransferHints, ruleKeyFromDescription, ruleForTagFix, entriesToRetag, bulkEdit, matchesLast4 } from '../src/utils/transactions.ts';
 import { detectBank, isCardAlert, suggestAccounts, entriesForLast4, pickAccount, applyAlertBalances } from '../src/utils/accounts.ts';
-import { extractAccountLast4, parseTransactionEmail, extractBalance } from '../src/services/gmail/emailParser.ts';
+import { extractAccountLast4, parseTransactionEmail, extractBalance, isUpcomingDebit } from '../src/services/gmail/emailParser.ts';
 
 // Quick entry
 assert.deepEqual(parseQuickEntry('450 swiggy'), { amount: '450', description: 'swiggy' });
@@ -519,3 +519,11 @@ assert.equal(smsParse('Your A/c XX1234 credited with 500 reward points. Redeem n
 assert.equal(smsParse('Dear SBI UPI User, ur A/cX1234 debited by Rs.99.00 on 07Dec26 transfer to NETFLIX Ref No 634512345678. -SBI')?.description, 'NETFLIX');
 assert.equal(smsParse('Sent Rs.250.00 From HDFC Bank A/C *1234 To ZOMATO On 07/12/26 Ref 634512345678')?.amount, 250);
 assert.ok(matchesLast4('1234', '234') && matchesLast4('1234', '1234') && !matchesLast4('1234', '235') && !matchesLast4(undefined, '234'));
+// Pre-debit notices (SIP, insurance, NACH / Indian Clearing Corp) are flagged, not selected
+assert.ok(isUpcomingDebit('Pre-debit Notification: Rs.5000.00 will be debited from your A/c XX1234 on 10-12-26 towards SIP'));
+assert.ok(isUpcomingDebit('Indian Clearing Corporation: Rs 10,000 shall be debited from A/c XX1234 on 07-12-26 for mandate UMRN'));
+assert.ok(isUpcomingDebit('Your premium of Rs.24,000 for policy 123456 is due on 15/12/2026.'));
+assert.ok(!isUpcomingDebit('Rs.5000.00 debited from A/c XX1234 on 10-12-26 towards NACH INDIAN CLEARING CORP. Avl Bal Rs.40,000.00'));
+assert.ok(!isUpcomingDebit('Thank you for the payment of Rs 24,000 towards policy 123456. Next premium due date 15/12/2027.'));
+const preDebit = smsParse('Pre-debit Notification: Rs.5000.00 will be debited from your A/c XX1234 on 10-12-26 towards SIP');
+assert.ok(preDebit?.upcoming && preDebit.selected === false);

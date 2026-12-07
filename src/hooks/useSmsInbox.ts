@@ -13,7 +13,7 @@ import {
   generateSmsInboxToken,
   type SmsMessage,
 } from '../services/firebase/smsInbox';
-import { parseTransactionEmail } from '../services/gmail/emailParser';
+import { parseTransactionEmail, isUpcomingDebit } from '../services/gmail/emailParser';
 import { guessTag } from '../services/gmail/tagMapper';
 import { parseQuickEntry } from '../utils/quickAdd';
 import { getFirebaseConfig } from '../config/firebase';
@@ -36,6 +36,7 @@ const toReviewTransaction = (message: SmsMessage, expenses: Expense[]): ParsedTr
   const quick = parsed ? null : parseQuickEntry(message.text);
   const amount = parsed?.amount ?? (parseFloat(quick?.amount || '') || 0);
   const description = parsed?.description ?? (quick?.description || message.text.slice(0, 50));
+  const upcoming = isUpcomingDebit(message.text);
   return {
     emailId: message.id,
     amount,
@@ -50,7 +51,9 @@ const toReviewTransaction = (message: SmsMessage, expenses: Expense[]): ParsedTr
     cardAlert: parsed?.cardAlert,
     balanceAfter: parsed?.balanceAfter,
     rawEmailSubject: message.text,
-    selected: amount > 0,
+    // A pre-debit notice is shown but not selected: the real debit SMS comes later
+    selected: amount > 0 && !upcoming,
+    ...(upcoming ? { upcoming: true } : {}),
     source: 'sms',
   };
 };

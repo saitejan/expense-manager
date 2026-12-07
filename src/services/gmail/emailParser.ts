@@ -60,6 +60,17 @@ const cleanMerchant = (merchant: string): string =>
         .replace(/\s+/g, ' ')
         .trim();
 
+/**
+ * Pre-debit and reminder notices: "Rs 5000 will be debited on 10-Dec towards SIP", "NACH … will be presented",
+ * "premium of Rs 12,000 is due". They name an amount but no money has moved yet.
+ */
+export const isUpcomingDebit = (text: string): boolean => {
+    const t = text.slice(0, 4000);
+    if (/\bpre[- ]?debit\b|\b(?:will|would|shall|to)\s+be\s+(?:auto[- ]?)?(?:debited|deducted|presented|charged|collected|paid)\b|\b(?:is|are|falls?)\s+due\b|\bscheduled\s+(?:for|on)\b|\bupcoming\b|\breminder\b/i.test(t)) return true;
+    // "due on/by/date" alone also appears in receipts ("Thank you for the payment … next due date …")
+    return /\bdue\s+(?:on|by|date)\b/i.test(t) && !/\b(?:debited|spent|paid|payment of|credited|received|withdrawn)\b/i.test(t);
+};
+
 /** "A/c XX1234", "Card ending 1234", "a/c no. ****1234" → "1234". ICICI masks all but 3: "Acct XX234" → "234". */
 export const extractAccountLast4 = (text: string): string | undefined =>
     text.match(/\b(?:a\/c|acct|account|card)(?:\s*(?:no\.?|number|ending(?:\s+(?:in|with))?))?[\s:.-]*(?:[x*]+|\.\.+)?\s*(\d{4})\b/i)?.[1]
@@ -165,7 +176,8 @@ export const parseTransactionEmail = (email: {
             cardAlert: isCardAlert(`${subject} ${body}`),
             ...(balanceAfter !== undefined ? { balanceAfter } : {}),
             rawEmailSubject: subject,
-            selected: true, // Default to selected for import
+            // A pre-debit notice is shown but not selected: the real debit alert comes later
+            ...(isUpcomingDebit(`${subject} ${body}`) ? { upcoming: true, selected: false } : { selected: true }),
         };
     } catch (error) {
         console.error('Error parsing transaction email:', error);
