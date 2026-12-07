@@ -2,19 +2,26 @@
  * Settings view for managing currency, sync, backups, and account
  */
 
-import React from 'react';
+import React, { useState } from 'react';
 import { Settings as SettingsIcon, User, LogOut, Cloud, Download, Upload, AlertTriangle, Trash2 } from 'lucide-react';
-import type { Budgets, Expense, RecurringRule, Trip, ViewType } from '../../types';
+import type { Account, Budgets, CategoryRule, Expense, RecurringRule, Trip, ViewType } from '../../types';
 import type { ThemePreference } from '../../hooks/useSettings';
 import { BudgetSettings } from '../../components/settings/BudgetSettings';
 import { RecurringSettings } from '../../components/settings/RecurringSettings';
 import { SmsInboxSettings } from '../../components/settings/SmsInboxSettings';
 import { TripSettings } from '../../components/settings/TripSettings';
+import { AccountSettings } from '../../components/settings/AccountSettings';
+import { CategoryRuleSettings } from '../../components/settings/CategoryRuleSettings';
+import { HouseholdSettings } from '../../components/settings/HouseholdSettings';
+import type { Household } from '../../hooks/useHousehold';
+import type { RecurringSuggestion } from '../../utils/subscriptions';
+import type { AccountSuggestion } from '../../utils/accounts';
 import { showModal } from '../../utils';
 import { saveAllExpensesToLocalStorage } from '../../services/localStorage';
 import { DonationSection } from '../../components/common/DonationSection';
 import { DONATION_CONFIG } from '../../constants/donation';
 import { GmailSyncSection } from '../../components/gmail/GmailSyncSection';
+import { SCRIPT_URL_PATTERN, MIN_SCRIPT_TOKEN } from '../../utils/netWorth';
 
 interface SettingsViewProps {
   user: any;
@@ -28,7 +35,9 @@ interface SettingsViewProps {
   isOnline: boolean;
   loading: boolean;
   exportUrl: string;
-  updateExportUrl: (value: string) => void;
+  updateExportUrl: (value: string) => Promise<void>;
+  scriptToken: string;
+  updateScriptToken: (token: string) => Promise<void>;
   allExpenses: Expense[];
   downloadCsv: () => void;
   parseCsvAndRestore: () => void;
@@ -54,6 +63,35 @@ interface SettingsViewProps {
     onAdd: (rule: Omit<RecurringRule, 'id'>) => Promise<void>;
     onToggle: (ruleId: string, active: boolean) => Promise<void>;
     onDelete: (ruleId: string) => Promise<void>;
+    suggestions: RecurringSuggestion[];
+    onDismissSuggestion: (key: string) => void;
+  };
+  accounts: Record<string, Account>;
+  updateAccounts: (accounts: Record<string, Account>) => Promise<void>;
+  onImportStatement: (accountId: string) => void;
+  accountProps: {
+    defaultAccountId: string;
+    onSetDefault: (id: string | null) => Promise<void>;
+    suggestions: AccountSuggestion[];
+    onAddSuggestion: (suggestion: AccountSuggestion) => void;
+    onDismissSuggestion: (suggestion: AccountSuggestion) => void;
+  };
+  categoryRules: CategoryRule[];
+  updateCategoryRules: (rules: CategoryRule[]) => Promise<void>;
+  householdProps: {
+    householdId: string | null;
+    household: Household | null;
+    onCreate: (name: string) => Promise<void>;
+    onJoin: (code: string) => Promise<void>;
+    onLeave: () => Promise<void>;
+    userId: string | null;
+    onRemove: (uid: string) => Promise<void>;
+  };
+  appLock: {
+    supported: boolean;
+    enabled: boolean;
+    onEnable: () => Promise<void>;
+    onDisable: () => void;
   };
   smsInboxProps: {
     inboxUrl: string | null;
@@ -84,6 +122,82 @@ interface SettingsViewProps {
 }
 
 /**
+ * Apps Script web app URL and token. Export and net worth both use them.
+ * Each field saves on blur, and only a valid value: Firebase rules refuse a partial URL.
+ */
+const ScriptSettings: React.FC<{
+  exportUrl: string;
+  scriptToken: string;
+  disabled: boolean;
+  onSaveUrl: (url: string) => Promise<void>;
+  onSaveToken: (token: string) => Promise<void>;
+}> = ({ exportUrl, scriptToken, disabled, onSaveUrl, onSaveToken }) => {
+  const [url, setUrl] = useState(exportUrl);
+  const [token, setToken] = useState(scriptToken);
+  const [error, setError] = useState('');
+  const inputClass = 'w-full p-2 border border-gray-300 rounded-lg focus:ring-indigo-500 focus:border-indigo-500 transition duration-150';
+
+  const saveUrl = () => {
+    const value = url.trim();
+    if (value === exportUrl) return;
+    if (value && !SCRIPT_URL_PATTERN.test(value)) {
+      setError('The URL must look like https://script.google.com/macros/s/.../exec (Deploy > Manage deployments).');
+      return;
+    }
+    setError('');
+    onSaveUrl(value).catch((e: Error) => setError(e.message));
+  };
+
+  const saveToken = () => {
+    const value = token.trim();
+    if (value === scriptToken) return;
+    if (value && (value.length < MIN_SCRIPT_TOKEN || value.length > 200)) {
+      setError(`The token must have ${MIN_SCRIPT_TOKEN} to 200 characters.`);
+      return;
+    }
+    setError('');
+    onSaveToken(value).catch((e: Error) => setError(`Could not save the token: ${e.message}`));
+  };
+
+  return (
+    <>
+      <label className="block text-sm font-medium text-gray-700 mb-1" htmlFor="exportUrl">
+        Google Sheets Web App URL
+      </label>
+      <input
+        type="url"
+        id="exportUrl"
+        value={url}
+        onChange={(e) => setUrl(e.target.value)}
+        onBlur={saveUrl}
+        className={inputClass}
+        placeholder="e.g., https://script.google.com/macros/s/.../exec"
+        disabled={disabled}
+      />
+      <label className="block text-sm font-medium text-gray-700 mt-3 mb-1" htmlFor="scriptToken">
+        Script token
+      </label>
+      <input
+        type="password"
+        id="scriptToken"
+        value={token}
+        onChange={(e) => setToken(e.target.value)}
+        onBlur={saveToken}
+        className={inputClass}
+        placeholder="Same value as the READ_TOKEN script property"
+        autoComplete="off"
+        disabled={disabled}
+      />
+      {error && <p className="text-xs text-red-600 mt-1" role="alert">{error}</p>}
+      <p className="text-xs text-gray-500 mt-1">
+        Export and net worth use this Apps Script (google-apps-script.js). The script refuses every request without the token.
+        Requires sign-in.
+      </p>
+    </>
+  );
+};
+
+/**
  * Application settings panel
  * Manages currency, sync options, CSV backup/restore, and data deletion
  */
@@ -100,6 +214,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   loading,
   exportUrl,
   updateExportUrl,
+  scriptToken,
+  updateScriptToken,
   allExpenses,
   downloadCsv,
   parseCsvAndRestore,
@@ -123,6 +239,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   allAvailableTags,
   recurringProps,
   smsInboxProps,
+  accounts,
+  updateAccounts,
+  onImportStatement,
+  accountProps,
+  categoryRules,
+  updateCategoryRules,
+  householdProps,
+  appLock,
 }) => {
   return (
     <div className="px-4 py-4 bg-white sm:rounded-xl sm:shadow-lg">
@@ -195,7 +319,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <option value="dark">Dark</option>
             </select>
           </div>
+          {appLock.supported && (
+            <label className="mt-4 flex items-center justify-between gap-3 text-sm font-medium text-gray-700">
+              <span>
+                Lock with Face ID / Touch ID
+                <span className="block text-xs font-normal text-gray-500">This device only. Hides the app after a minute in the background. It guards the screen, not the stored data.</span>
+              </span>
+              <input
+                type="checkbox"
+                checked={appLock.enabled}
+                onChange={(e) => {
+                  if (!e.target.checked) appLock.onDisable();
+                  else appLock.onEnable().catch((error: Error) => showModal('App Lock', `Could not turn on the lock: ${error.message}`));
+                }}
+                className="w-5 h-5"
+              />
+            </label>
+          )}
         </div>
+
+        <AccountSettings accounts={accounts} currency={currency} onSave={updateAccounts} onImportStatement={onImportStatement} {...accountProps} />
+
+        <CategoryRuleSettings rules={categoryRules} tags={allAvailableTags} onSave={updateCategoryRules} />
 
         <BudgetSettings key={JSON.stringify(budgets)} budgets={budgets} currency={currency} tags={allAvailableTags} onSave={updateBudgets} />
 
@@ -204,6 +349,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <SmsInboxSettings isAuthenticated={isAuthenticated} isOnline={isOnline} {...smsInboxProps} />
 
         <TripSettings trips={trips} currency={currency} onSave={updateTrips} />
+
+        <HouseholdSettings isAuthenticated={isAuthenticated} isOnline={isOnline} {...householdProps} />
 
         {/* Gmail Auto-Tracking Section */}
         {gmailSyncProps && (
@@ -250,33 +397,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           {/* Apps Script URL Setting */}
           <div className="mt-4">
-            <label className="block text-sm font-medium text-gray-700 mb-1" htmlFor="exportUrl">
-              Google Sheets Web App URL
-            </label>
-            <input
-              type="url"
-              id="exportUrl"
-              value={exportUrl}
-              onChange={(e) => updateExportUrl(e.target.value)}
-              className="w-full p-2 border border-gray-300 rounded-lg focus:ring-indigo-500 focus:border-indigo-500 transition duration-150"
-              placeholder="e.g., https://script.google.com/macros/s/..."
-              required
-              disabled={!isAuthenticated}
-            />
-            <p className="text-xs text-gray-500 mt-1">
-              URL for manual export to Google Sheets. Requires sign-in and deployed Apps Script.
-            </p>
+            {/* Keyed: a new value from the cloud resets the drafts */}
+            <ScriptSettings key={`${exportUrl}|${scriptToken}`} exportUrl={exportUrl} scriptToken={scriptToken} disabled={!isAuthenticated}
+              onSaveUrl={updateExportUrl} onSaveToken={updateScriptToken} />
             <button
               onClick={exportToGoogleSheets}
               className="mt-2 flex items-center px-4 py-2 text-sm font-semibold text-white bg-green-600 rounded-lg shadow-md hover:bg-green-700 transition duration-150 disabled:opacity-50 w-full justify-center"
-              disabled={!isAuthenticated || !isOnline || allExpenses.length === 0 || !exportUrl || loading}
+              disabled={!isAuthenticated || !isOnline || allExpenses.length === 0 || !exportUrl || !scriptToken || loading}
             >
               <Download className="w-4 h-4 mr-2" />
               Export to Google Sheets ({allExpenses.length})
             </button>
-            {(!exportUrl || exportUrl.trim() === '') && (
+            {(!exportUrl || !scriptToken) && (
               <p className="text-xs text-amber-600 mt-2">
-                ⚠️ Please set the Web App URL above first
+                ⚠️ Set the Web App URL and the script token above first
               </p>
             )}
           </div>

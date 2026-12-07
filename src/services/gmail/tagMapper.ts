@@ -4,7 +4,7 @@
  */
 
 import type { Expense } from '../../types';
-import { suggestTagFromHistory } from '../../utils/quickAdd';
+import { suggestTagFromHistory } from '../../utils/quickAdd.ts';
 
 
 interface TagRule {
@@ -13,6 +13,14 @@ interface TagRule {
 }
 
 const TAG_RULES: TagRule[] = [
+    {
+        // Keep before Bills: the Bills words 'payment'/'transfer' also match SIP debits
+        tag: 'Investment',
+        keywords: [
+            'mutual fund', 'zerodha', 'groww', 'indmoney', 'kuvera', 'coin by', 'upstox',
+            'smallcase', 'nps trust', 'ppf', 'iccl', 'nsdl', 'cdsl', 'bse star', 'mf utility'
+        ],
+    },
     {
         tag: 'Food',
         keywords: [

@@ -12,6 +12,21 @@
  * 8. Click "Deploy"
  * 9. Copy the Web App URL and paste it in your Money Track app settings
  *
+ * UPDATING AN EXISTING DEPLOYMENT (keeps the same URL):
+ * Deploy > Manage deployments > pencil icon > Version: "New version" > Deploy.
+ * A brand-new deployment gets a new URL that you must paste into the app again.
+ *
+ * TOKEN (required for every action: export, sheets, read):
+ * 1. Project Settings (gear) > Script Properties > Add property
+ *    READ_TOKEN = a long random string (24 to 200 characters)
+ * 2. Deploy a new version (see above), so the URL stays the same.
+ * 3. Paste the same token in the app: Settings > "Script token", under the Web App URL.
+ * Without READ_TOKEN the script refuses every request. Anyone with the URL and the token can
+ * add rows and read your sheets, so keep both private.
+ *
+ * OPTIONAL: READ_SHEETS = a comma-separated list of tab names, e.g. "Holdings,INDmoney".
+ * When set, the app can list and read only these tabs (net worth). Export still writes to SHEET_NAME.
+ *
  * SPREADSHEET SETUP:
  * - The script will create a new sheet named "Expenses" if it doesn't exist
  * - Or you can specify a different sheet name in the SHEET_NAME variable below
@@ -21,35 +36,79 @@
 const SHEET_NAME = 'Expenses_app'; // Change this to your preferred sheet name
 const SPREADSHEET_ID = null; // Optional: Set a specific spreadsheet ID, or leave null to use the bound spreadsheet
 
+const json = (data) => ContentService.createTextOutput(JSON.stringify(data)).setMimeType(ContentService.MimeType.JSON);
+
 /**
- * Handle POST requests from the Money Track app
+ * Checks the token of a request against the READ_TOKEN script property.
+ * @return {string|null} The refusal message, or null when the token is correct
+ */
+function checkToken(token) {
+    const expected = PropertiesService.getScriptProperties().getProperty('READ_TOKEN');
+    if (!expected || expected.length < 24) {
+        return 'The script is locked. Add a READ_TOKEN script property (24+ characters) and deploy a new version.';
+    }
+    return token === expected ? null : 'Wrong script token. Check the token in the app settings.';
+}
+
+/** Tabs the app may list and read: all, or only the READ_SHEETS script property list */
+function readableSheet(name) {
+    const allowed = (PropertiesService.getScriptProperties().getProperty('READ_SHEETS') || '')
+        .split(',').map(s => s.trim()).filter(Boolean);
+    return allowed.length === 0 || allowed.indexOf(name) >= 0;
+}
+
+/**
+ * Read-only access for the app's net worth screen (doPost checks the token first):
+ *   { action: 'sheets', token }          → { success, sheets: [names] }
+ *   { action: 'read', sheet: NAME, token } → { success, values: [[...], ...] }
+ */
+function readSheets(data) {
+    const spreadsheet = SPREADSHEET_ID ? SpreadsheetApp.openById(SPREADSHEET_ID) : SpreadsheetApp.getActiveSpreadsheet();
+    if (data.action === 'sheets') {
+        return { success: true, sheets: spreadsheet.getSheets().map(sheet => sheet.getName()).filter(readableSheet) };
+    }
+    const name = String(data.sheet || '');
+    const sheet = readableSheet(name) ? spreadsheet.getSheetByName(name) : null;
+    if (!sheet) return { success: false, message: 'No readable tab with that name.' };
+    return { success: true, values: sheet.getDataRange().getValues() };
+}
+
+/**
+ * Handle POST requests from the Money Track app. The app sends a text/plain POST
+ * with a JSON body, so it can read the reply. Every action needs the token.
  */
 function doPost(e) {
     try {
-        // Parse the incoming JSON data
         const data = JSON.parse(e.postData.contents);
 
-        // Check the action type
-        if (data.action === 'export') {
-            // Export expenses to Google Sheet
-            const result = exportExpenses(data.expenses);
-            return ContentService.createTextOutput(JSON.stringify(result))
-                .setMimeType(ContentService.MimeType.JSON);
+        const refusal = checkToken(data.token);
+        if (refusal) return json({ success: false, message: refusal });
+
+        if (data.action === 'sheets' || data.action === 'read') {
+            return json(readSheets(data));
         }
 
-        // Unknown action
-        return ContentService.createTextOutput(JSON.stringify({
-            success: false,
-            message: 'Unknown action: ' + data.action
-        })).setMimeType(ContentService.MimeType.JSON);
+        if (data.action === 'export') {
+            if (!Array.isArray(data.expenses)) return json({ success: false, message: 'No expenses in the request.' });
+            return json(exportExpenses(data.expenses));
+        }
+
+        return json({ success: false, message: 'Unknown action.' });
 
     } catch (error) {
-        Logger.log('Error in doPost: ' + error.toString());
-        return ContentService.createTextOutput(JSON.stringify({
-            success: false,
-            message: 'Error: ' + error.toString()
-        })).setMimeType(ContentService.MimeType.JSON);
+        // Details go to the execution log only, not to the caller
+        console.error('Error in doPost: ' + error.stack);
+        return json({ success: false, message: 'The script failed. See Executions in the Apps Script editor.' });
     }
+}
+
+/**
+ * Text that a spreadsheet could run as a formula (=, +, -, @, tab, CR at the start) gets a leading '.
+ * Expense text can come from bank emails and SMS that a stranger wrote.
+ * Numbers and dates are not changed.
+ */
+function safeCell(value) {
+    return typeof value === 'string' && /^[=+\-@\t\r]/.test(value) ? "'" + value : value;
 }
 
 /**
@@ -99,9 +158,11 @@ function exportExpenses(expenses) {
                 // From local date, not the UTC timestamp: 00:30 IST on the 1st is still the previous month in UTC
                 (expense.dateStr || expense.timestamp).slice(0, 7),
                 (expense.dateStr || expense.timestamp).slice(0, 4),
-                expense.type || 'Expense', // 'Income' rows are not spending: exclude them from spend SUMs
-                expense.trip || ''
-            ];
+                expense.type || 'Expense', // 'Expense' rows add to spending. 'Refund' rows subtract. Income, Transfer and Investment rows do not count.
+                expense.trip || '',
+                expense.account || '',
+                expense.note || ''
+            ].map(safeCell);
 
             // Check if this expense already exists
             if (existingIds.has(expense.id)) {
@@ -136,10 +197,10 @@ function exportExpenses(expenses) {
         };
 
     } catch (error) {
-        Logger.log('Error in exportExpenses: ' + error.toString());
+        console.error('Error in exportExpenses: ' + error.stack);
         return {
             success: false,
-            message: 'Failed to export: ' + error.toString()
+            message: 'The export failed. See Executions in the Apps Script editor.'
         };
     }
 }
@@ -192,7 +253,9 @@ function ensureHeaders(sheet) {
         'Month',
         'Year',
         'Type',
-        'Trip'
+        'Trip',
+        'Account',
+        'Note'
     ];
     // Write headers on an empty sheet, and also when an older sheet lacks the newer columns
     const current = sheet.getLastRow() === 0 ? [] : sheet.getRange(1, 1, 1, headers.length).getValues()[0];

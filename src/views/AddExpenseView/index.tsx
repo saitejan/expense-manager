@@ -3,12 +3,23 @@
  * date/time/currency folded into one row, actions pinned to the bottom of the screen.
  */
 
-import React, { useState, useMemo, useRef } from 'react';
-import { AlertTriangle, Zap, ClipboardPaste, Camera, Plane, ChevronDown, Plus } from 'lucide-react';
-import type { FormState, Expense, Trip } from '../../types';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { AlertTriangle, Zap, ClipboardPaste, Camera, Plane, ChevronDown, Plus, Wallet, X, UserRound } from 'lucide-react';
+import type { Account, FormState, Expense, Trip, TransactionType } from '../../types';
 import { MAX_SUGGESTIONS, POPULAR_CURRENCIES, getCurrencySymbol } from '../../constants';
 import { showModal } from '../../utils';
 import { getFavorites } from '../../utils/quickAdd';
+import { pickAccount } from '../../utils/accounts';
+
+/** Up to this many open accounts show as chips; more use a select */
+const MAX_ACCOUNT_CHIPS = 6;
+
+const TYPES: { type: TransactionType; label: string; active: string }[] = [
+  { type: 'debit', label: 'Expense', active: 'bg-indigo-600 text-white shadow' },
+  { type: 'credit', label: 'Income', active: 'bg-green-600 text-white shadow' },
+  { type: 'refund', label: 'Refund', active: 'bg-teal-600 text-white shadow' },
+  { type: 'transfer', label: 'Transfer', active: 'bg-slate-600 text-white shadow' },
+];
 
 /** Long text with bank words is a pasted SMS, not "450 swiggy" */
 const looksLikeSms = (text: string) => text.length > 30 && /debited|credited|spent|txn|a\/c|upi/i.test(text);
@@ -25,6 +36,8 @@ interface AddExpenseViewProps {
   availableTags: string[];
   editingExpenseId: string | null;
   trips: Record<string, Trip>;
+  accounts: Record<string, Account>;
+  defaultAccountId: string;
   /** undefined = unchanged, null = will be removed, string = new photo */
   receiptDraft: string | null | undefined;
   hasSavedReceipt: boolean;
@@ -53,6 +66,8 @@ export const AddExpenseView: React.FC<AddExpenseViewProps> = ({
   availableTags,
   editingExpenseId,
   trips,
+  accounts,
+  defaultAccountId,
   receiptDraft,
   hasSavedReceipt,
   canAttachReceipt,
@@ -69,7 +84,38 @@ export const AddExpenseView: React.FC<AddExpenseViewProps> = ({
   const [showDetails, setShowDetails] = useState(false);
   const [customTag, setCustomTag] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const isIncome = form.type === 'credit';
+  const typeLabel = TYPES.find(t => t.type === form.type)?.label || 'Expense';
+  const [showSplit, setShowSplit] = useState(form.splits.length > 0);
+  const [showPerson, setShowPerson] = useState(false);
+  const personOpen = showPerson || !!form.person;
+  // Refunds and transfers ignore the person
+  const personAllowed = form.type === 'debit' || form.type === 'credit';
+
+  // Names used before, for the person datalist
+  const people = useMemo(() => [...new Set(expenses.map(e => e.person).filter(Boolean))] as string[], [expenses]);
+
+  // Open accounts, plus the saved ones so an edit never hides them
+  const accountOptions = useMemo(
+    () => Object.entries(accounts).filter(([id, a]) => !a.closed || id === form.accountId || id === form.toAccountId),
+    [accounts, form.accountId, form.toAccountId]
+  );
+
+  // New entries: fill in the likely account until the user (or a pasted alert) picks one
+  const suggestedAccountId = useMemo(
+    () => (editingExpenseId ? '' : pickAccount(form.description, form.tag, expenses, accounts, defaultAccountId)),
+    [editingExpenseId, form.description, form.tag, expenses, accounts, defaultAccountId]
+  );
+  const autoAccountId = useRef('');
+  useEffect(() => {
+    if (editingExpenseId || form.accountId !== autoAccountId.current || form.accountId === suggestedAccountId) return;
+    autoAccountId.current = suggestedAccountId;
+    onPrefill({ accountId: suggestedAccountId });
+  }, [editingExpenseId, form.accountId, suggestedAccountId, onPrefill]);
+  const showAccountChips = accountOptions.length <= MAX_ACCOUNT_CHIPS && form.type !== 'transfer';
+
+  const setSplits = (splits: FormState['splits']) => onPrefill({ splits });
+  const splitTotal = form.splits.reduce((sum, s) => sum + (parseFloat(s.amount) || 0), 0);
+  const mainShare = (parseFloat(form.amount) || 0) - splitTotal;
 
   const favorites = useMemo(
     () => (editingExpenseId ? [] : getFavorites(expenses, new Date())),
@@ -135,26 +181,26 @@ export const AddExpenseView: React.FC<AddExpenseViewProps> = ({
     <div className="px-4 py-4 bg-white sm:rounded-xl sm:shadow-lg">
       <form onSubmit={handleAddExpense} className="space-y-4 pb-24">
         <h2 className="text-xl font-bold text-gray-800">
-          {editingExpenseId ? 'Edit' : 'Add'} {isIncome ? 'Income' : 'Expense'}
+          {editingExpenseId ? 'Edit' : 'Add'} {typeLabel}
         </h2>
 
-        {/* Expense / Income */}
-        <div className="grid grid-cols-2 gap-1 p-1 bg-gray-100 rounded-lg" role="radiogroup" aria-label="Transaction type">
-          {(['debit', 'credit'] as const).map(type => (
+        {/* Expense / Income / Refund / Transfer */}
+        <div className="grid grid-cols-4 gap-1 p-1 bg-gray-100 rounded-lg" role="radiogroup" aria-label="Transaction type">
+          {TYPES.map(({ type, label, active }) => (
             <button
               key={type}
               type="button"
               role="radio"
               aria-checked={form.type === type}
               onClick={() => setField('type', type)}
-              className={`py-2 text-sm font-semibold rounded-md transition ${form.type === type
-                ? type === 'credit' ? 'bg-green-600 text-white shadow' : 'bg-indigo-600 text-white shadow'
-                : 'text-gray-600'}`}
+              className={`py-2 text-sm font-semibold rounded-md transition ${form.type === type ? active : 'text-gray-600'}`}
             >
-              {type === 'credit' ? 'Income' : 'Expense'}
+              {label}
             </button>
           ))}
         </div>
+        {form.type === 'refund' && <p className="-mt-2 text-xs text-gray-500">Money back for a purchase. It reduces spending in its tag instead of counting as income.</p>}
+        {form.type === 'transfer' && <p className="-mt-2 text-xs text-gray-500">Moving your own money (card bill, wallet top-up, to savings). Not spending, not income.</p>}
 
         {/* Quick add */}
         {!editingExpenseId && (
@@ -286,12 +332,164 @@ export const AddExpenseView: React.FC<AddExpenseViewProps> = ({
                 onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commitCustomTag(); } }}
                 placeholder="New tag"
                 aria-label="New tag name"
+                maxLength={60}
                 enterKeyHint="done"
                 className="w-32 px-3 py-1 text-base border border-indigo-400 rounded-full"
               />
             )}
           </div>
         </div>
+
+        {/* Split across tags */}
+        {form.type !== 'transfer' && (
+          <div>
+            {!showSplit ? (
+              <button type="button" onClick={() => { setShowSplit(true); setSplits([{ tag: availableTags.find(t => t !== form.tag) || '', amount: '' }]); }} className="text-sm font-medium text-indigo-600">
+                Split across tags
+              </button>
+            ) : (
+              <div className="p-3 bg-gray-50 rounded-lg space-y-2">
+                <p className="text-xs text-gray-600">
+                  {form.tag}: <span className={`font-semibold ${mainShare < 0 ? 'text-red-600' : ''}`}>{mainShare.toFixed(2)}</span> (the rest)
+                </p>
+                {form.splits.map((part, i) => (
+                  <div key={i} className="flex gap-2">
+                    <select
+                      value={part.tag}
+                      onChange={(e) => setSplits(form.splits.map((p, j) => (j === i ? { ...p, tag: e.target.value } : p)))}
+                      aria-label="Split tag"
+                      className={`${inputClass} flex-1`}
+                    >
+                      {tags.map(t => <option key={t} value={t}>{t}</option>)}
+                    </select>
+                    <input
+                      type="number"
+                      inputMode="decimal"
+                      min="0"
+                      step="0.01"
+                      value={part.amount}
+                      onChange={(e) => setSplits(form.splits.map((p, j) => (j === i ? { ...p, amount: e.target.value } : p)))}
+                      placeholder="Amount"
+                      aria-label="Split amount"
+                      className={`${inputClass} w-28`}
+                    />
+                    <button type="button" onClick={() => setSplits(form.splits.filter((_, j) => j !== i))} className="p-2 text-gray-400" aria-label="Remove part">
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+                <div className="flex gap-4 text-sm font-medium">
+                  <button type="button" onClick={() => setSplits([...form.splits, { tag: availableTags[0], amount: '' }])} className="text-indigo-600">Add part</button>
+                  <button type="button" onClick={() => { setShowSplit(false); setSplits([]); }} className="text-gray-600">Don't split</button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Account(s) */}
+        {accountOptions.length > 0 && showAccountChips && (
+          <div>
+            <span className="block text-xs text-gray-600 mb-1">{form.type === 'credit' || form.type === 'refund' ? 'Into account' : 'Paid from'}</span>
+            <div className="flex gap-2 flex-wrap" role="group" aria-label="Account">
+              {[['', 'No account'] as const, ...accountOptions.map(([id, a]) => [id, a.name] as const)].map(([id, name]) => (
+                <button
+                  key={id || 'none'}
+                  type="button"
+                  aria-pressed={form.accountId === id}
+                  onClick={() => setField('accountId', id)}
+                  className={`px-3 py-1.5 text-sm font-medium rounded-full transition ${form.accountId === id ? 'bg-indigo-600 text-white' : 'bg-gray-100 text-gray-700'}`}
+                >
+                  {name}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        {accountOptions.length > 0 && !showAccountChips && (
+          <div className={form.type === 'transfer' ? 'grid grid-cols-2 gap-2' : ''}>
+            <label className="text-xs text-gray-600 block">
+              {form.type === 'transfer' ? 'From' : form.type === 'credit' || form.type === 'refund' ? 'Into account' : 'Paid from'}
+              <div className="relative mt-1">
+                <Wallet className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" />
+                <select name="accountId" value={form.accountId} onChange={handleFormChange} className={`${inputClass} pl-9`}>
+                  <option value="">No account</option>
+                  {accountOptions.map(([id, a]) => <option key={id} value={id}>{a.name}</option>)}
+                </select>
+              </div>
+            </label>
+            {form.type === 'transfer' && (
+              <label className="text-xs text-gray-600 block">
+                To
+                <select name="toAccountId" value={form.toAccountId} onChange={handleFormChange} className={`${inputClass} mt-1`}>
+                  <option value="">Not tracked</option>
+                  {accountOptions.filter(([id]) => id !== form.accountId).map(([id, a]) => <option key={id} value={id}>{a.name}</option>)}
+                </select>
+              </label>
+            )}
+          </div>
+        )}
+
+        {/* Note */}
+        <input
+          type="text"
+          name="note"
+          value={form.note}
+          onChange={handleFormChange}
+          maxLength={500}
+          placeholder="Note (optional)"
+          aria-label="Note"
+          autoComplete="off"
+          className={inputClass}
+        />
+
+        {/* Money lent or borrowed: the person's part is not spending or income */}
+        {personAllowed && (!personOpen ? (
+          <button type="button" onClick={() => setShowPerson(true)} className="flex items-center gap-1 text-sm font-medium text-indigo-600">
+            <UserRound className="w-4 h-4" /> {form.type === 'credit' ? 'From someone (paid back or lent to you)' : 'Paid for someone'}
+          </button>
+        ) : (
+          <div className="p-3 bg-gray-50 rounded-lg space-y-2">
+            <p className="text-xs text-gray-600">
+              {form.type === 'credit'
+                ? 'Money from this person. Their part is not income.'
+                : 'This person owes you their part. Their part is not spending.'}
+            </p>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                name="person"
+                value={form.person}
+                onChange={handleFormChange}
+                list="people-list"
+                maxLength={60}
+                placeholder="Name"
+                aria-label="Person"
+                autoComplete="off"
+                className={`${inputClass} flex-1`}
+              />
+              <datalist id="people-list">
+                {people.map(p => <option key={p} value={p} />)}
+              </datalist>
+              <input
+                type="number"
+                inputMode="decimal"
+                name="personAmount"
+                min="0.01"
+                step="0.01"
+                value={form.personAmount}
+                onChange={handleFormChange}
+                placeholder={form.amount || 'All'}
+                aria-label="Their part (empty = full amount)"
+                className={`${inputClass} w-28`}
+              />
+              <button type="button" onClick={() => { setShowPerson(false); onPrefill({ person: '', personAmount: '' }); }} className="p-2 text-gray-400" aria-label="Remove person">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-gray-500">Leave the part empty for the full amount.</p>
+          </div>
+        ))}
 
         {/* Date, time, currency: folded into one row */}
         <div className="border border-gray-200 rounded-lg">

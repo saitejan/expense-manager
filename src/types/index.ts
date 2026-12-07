@@ -16,14 +16,46 @@ export interface Expense {
   timeStr: string;
   syncStatus: 'synced' | 'pending';
   metadata?: Record<string, any>;
-  /** 'credit' marks income. Absent means a normal expense. */
+  /**
+   * Absent means a normal expense. 'credit' is income. 'refund' reduces spending.
+   * 'transfer' moves money between own accounts (card bill, wallet top-up). A transfer is not income or spending.
+   */
   type?: TransactionType;
   tripId?: string;
   /** Photo stored separately at users/{uid}/receipts/{id}, loaded on demand */
   hasReceipt?: boolean;
+  /** Account the money left (or, for income/refunds, arrived in) */
+  accountId?: string;
+  /** Transfers only: account the money arrived in */
+  toAccountId?: string;
+  note?: string;
+  /** Parts of the amount (same currency) per tag; they add up to `amount`. `tag` is the first part's tag. */
+  splits?: Split[];
+  /** Imports only: the alert named an account that no Account matched. Adding that account links the entry. */
+  accountHint?: AccountHint;
+  /**
+   * Debit: you paid for this person, who owes you `personAmount`. Credit: this person paid you `personAmount`.
+   * That part is not spending or income. Refunds and transfers ignore it.
+   */
+  person?: string;
+  /** Part of `amount` that belongs to `person`. Absent = the full amount. */
+  personAmount?: number;
 }
 
-export type TransactionType = 'debit' | 'credit';
+/** What a bank/card alert says about its account */
+export interface AccountHint {
+  last4: string;
+  bank?: string;
+  /** The alert is about a credit card */
+  card?: boolean;
+}
+
+export type TransactionType = 'debit' | 'credit' | 'transfer' | 'refund';
+
+export interface Split {
+  tag: string;
+  amount: number;
+}
 
 export interface FormState {
   amount: string;
@@ -35,6 +67,16 @@ export interface FormState {
   type: TransactionType;
   /** '' when the expense is not part of a trip */
   tripId: string;
+  /** '' = no account */
+  accountId: string;
+  toAccountId: string;
+  note: string;
+  /** Extra parts beyond the main tag; the main tag gets what is left */
+  splits: { tag: string; amount: string }[];
+  /** '' = nobody */
+  person: string;
+  /** '' = the full amount */
+  personAmount: string;
 }
 
 export interface AnnualTotal {
@@ -61,6 +103,86 @@ export interface UserPreferences {
   smsInboxToken?: string;
   /** What the user calls a payee, keyed by merchantKey(name): "Shanthi" → "Maid salary" */
   merchantAliases?: Record<string, MerchantAlias>;
+  accounts?: Record<string, Account>;
+  /** Account that new entries start with */
+  defaultAccountId?: string;
+  /** Array, not a map: patterns may contain characters Firebase forbids in keys */
+  categoryRules?: CategoryRule[];
+  netWorth?: NetWorthSettings;
+  householdId?: string;
+  /** Apps Script token (READ_TOKEN script property). Never in backups. */
+  scriptToken?: string;
+}
+
+export type AccountKind = 'bank' | 'card' | 'cash' | 'wallet';
+
+export interface Account {
+  name: string;
+  kind: AccountKind;
+  currency: string;
+  /** Last 4 digits in bank/card alerts, used to pick the account on import */
+  last4?: string;
+  /**
+   * Balance on openingDate (for a card: the amount owed). The app tracks a balance only when this field is set.
+   * Entries on or before openingDate (and openingTime, if set) are already part of this balance.
+   */
+  openingBalance?: number;
+  /** YYYY-MM-DD */
+  openingDate?: string;
+  /** HH:MM. Set when a bank alert ("Avl Bal") gave the balance. Absent = end of openingDate. */
+  openingTime?: string;
+  creditLimit?: number;
+  /** Cards: day of month the statement is generated / the bill is due */
+  statementDay?: number;
+  dueDay?: number;
+  closed?: boolean;
+}
+
+/** "contains `match`" → tag (and optionally a new description or type) */
+export interface CategoryRule {
+  match: string;
+  tag: string;
+  description?: string;
+  type?: TransactionType;
+}
+
+export interface Holding {
+  name: string;
+  group?: string;
+  value: number;
+  /** Amount put in, for the gain. Not set when the sheet has no invested amount for the row. */
+  invested?: number;
+  /** Family member who owns the holding (INDmoney family accounts) */
+  member?: string;
+  /** XIRR in percent, as the sheet gives it */
+  xirr?: number;
+}
+
+export interface ManualAsset {
+  name: string;
+  kind: 'asset' | 'liability';
+  value: number;
+  currency: string;
+}
+
+/** Net worth from a Google Sheet tab (e.g. an INDmoney export) plus manual entries */
+export interface NetWorthSettings {
+  /** Old place of the script token. The app moves it to preferences.scriptToken. */
+  token?: string;
+  sheet?: string;
+  nameColumn?: string;
+  valueColumn?: string;
+  groupColumn?: string;
+  investedColumn?: string;
+  memberColumn?: string;
+  xirrColumn?: string;
+  /** Currency of the sheet's values */
+  currency: string;
+  holdings?: Holding[];
+  fetchedAt?: number;
+  manual?: Record<string, ManualAsset>;
+  /** YYYY-MM → net worth in `currency`, saved on each refresh */
+  history?: Record<string, number>;
 }
 
 export interface MerchantAlias {
@@ -108,6 +230,6 @@ export interface ExchangeRates {
   rates: Record<string, number>;
 }
 
-export type ViewType = 'list' | 'add' | 'stats' | 'settings' | 'auth';
+export type ViewType = 'list' | 'add' | 'stats' | 'money' | 'settings' | 'auth';
 
 export type FilterMode = 'current' | 'selected' | 'custom' | 'all';

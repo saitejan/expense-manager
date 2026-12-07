@@ -3,11 +3,11 @@
  * Manages Gmail authentication, email fetching, and transaction parsing
  */
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import type { ParsedTransaction } from '../types/gmail';
 import type { Expense } from '../types';
 import { signInWithGoogle } from '../services/firebase/auth';
-import { fetchGmailMessages } from '../services/gmail/gmailService';
+import { fetchGmailMessages, getGmailToken, clearGmailToken, gmailTokenExpiresAt } from '../services/gmail/gmailService';
 import { parseTransactionEmails, deduplicateTransactions } from '../services/gmail/emailParser';
 import {
     loadGmailSettings,
@@ -42,8 +42,8 @@ export const useGmailSync = ({ auth, user, expenses, onTransactionsParsed }: Use
             setSyncStatus('syncing');
             setSyncError(null);
 
-            // Clear old token first to ensure a fresh one is requested
-            localStorage.removeItem('google_access_token');
+            // Clear the old token so that sign-in gets a fresh one
+            clearGmailToken();
 
             // Trigger re-auth with Gmail scope
             await signInWithGoogle(auth, setLoading, true);
@@ -61,7 +61,7 @@ export const useGmailSync = ({ auth, user, expenses, onTransactionsParsed }: Use
      * Disconnect Gmail account
      */
     const disconnectGmail = useCallback(() => {
-        localStorage.removeItem('google_access_token');
+        clearGmailToken();
         setSyncStatus('idle');
         setSyncError(null);
         setParsedTransactions([]);
@@ -71,7 +71,7 @@ export const useGmailSync = ({ auth, user, expenses, onTransactionsParsed }: Use
      * Sync emails from Gmail
      */
     const syncGmailTransactions = useCallback(async () => {
-        const token = localStorage.getItem('google_access_token');
+        const token = getGmailToken();
         if (!token) {
             setSyncError('Gmail permission not granted. Please click Sync with Gmail.');
             return;
@@ -97,7 +97,7 @@ export const useGmailSync = ({ auth, user, expenses, onTransactionsParsed }: Use
             // Filter by transaction type
             if (gmailSettings.transactionTypeFilter !== 'both') {
                 transactions = transactions.filter(
-                    t => t.transactionType === gmailSettings.transactionTypeFilter
+                    t => (t.transactionType === 'debit') === (gmailSettings.transactionTypeFilter === 'debit')
                 );
             }
 
@@ -147,7 +147,16 @@ export const useGmailSync = ({ auth, user, expenses, onTransactionsParsed }: Use
         setParsedTransactions([]);
     }, []);
 
-    const isGmailConnected = !!localStorage.getItem('google_access_token');
+    // Re-render when the token expires, so the screen shows "Sync with Gmail" again
+    const [, setExpiredAt] = useState(0);
+    const expiresAt = gmailTokenExpiresAt();
+    useEffect(() => {
+        const wait = expiresAt - Date.now();
+        if (wait <= 0) return;
+        const timer = setTimeout(() => setExpiredAt(expiresAt), wait + 1000);
+        return () => clearTimeout(timer);
+    }, [expiresAt]);
+    const isGmailConnected = !!getGmailToken();
 
     return {
         isAuthenticated: !!user,

@@ -3,9 +3,9 @@
  * Consolidates all expense-related state, computed values, and handlers
  */
 
-import { useState, useMemo, useCallback } from 'react';
+import { useState, useMemo, useCallback, useRef } from 'react';
 import type { Database } from 'firebase/database';
-import type { Expense, FormState, FilterMode, AnnualTotal, ExchangeRates, Trip } from '../types';
+import type { Account, CategoryRule, Expense, FormState, FilterMode, AnnualTotal, ExchangeRates, Trip } from '../types';
 import { TAGS, PAGINATION_SIZE } from '../constants';
 import { timestampToDate } from '../utils';
 import { parseQuickEntry } from '../utils/quickAdd';
@@ -13,7 +13,13 @@ import { findTripIdForDate } from '../utils/trips';
 import { compressImage } from '../utils/image';
 import { parseTransactionEmail } from '../services/gmail/emailParser';
 import { guessTag } from '../services/gmail/tagMapper';
-import { getReceipt } from '../services/firebase/database';
+import { getReceipt, updateExpensesInFirebase, deleteExpensesFromFirebase } from '../services/firebase/database';
+import { spendFactor, hasTag, investedShare, incomeShare, buildSplits } from '../utils/money';
+import { defaultStatsMonth } from '../utils/summary';
+import { parseSearch, matchesSearch, hasDateFilter } from '../utils/search';
+import { findPossibleDuplicate, matchCategoryRule, ruleForTagFix, entriesToRetag } from '../utils/transactions';
+import type { AlertBalance } from '../utils/accounts';
+import { extractAccountLast4 } from '../services/gmail/emailParser';
 
 type ExpenseInput = Omit<Expense, 'id' | 'syncStatus'>;
 
@@ -29,6 +35,12 @@ const createEmptyForm = (currency: string, trips: Record<string, Trip>): FormSta
     currency,
     type: 'debit',
     tripId: findTripIdForDate(trips, date),
+    accountId: '',
+    toAccountId: '',
+    note: '',
+    splits: [],
+    person: '',
+    personAmount: '',
   };
 };
 
@@ -48,9 +60,14 @@ interface UseExpensesParams {
   addExpenseToFirebase: (db: Database, userId: string, expense: ExpenseInput, customId?: string, receipt?: string) => Promise<string>;
   updateExpenseInFirebase: (db: Database, userId: string, id: string, expense: ExpenseInput, receipt?: string | null) => Promise<void>;
   deleteExpenseFromFirebase: (db: Database, userId: string, id: string) => Promise<void>;
-  showModal: (title: string, message: string, confirm?: boolean, onConfirm?: () => void) => void;
+  showModal: (title: string, message: string, confirm?: boolean, onConfirm?: () => void, onCancel?: () => void) => void;
   exchangeRates: ExchangeRates | null;
   trips: Record<string, Trip>;
+  accounts: Record<string, Account>;
+  categoryRules: CategoryRule[];
+  updateCategoryRules: (rules: CategoryRule[]) => Promise<void>;
+  /** A new entry from a pasted alert with a balance ("Avl Bal") was saved */
+  onAlertBalance?: (alert: AlertBalance) => void;
 }
 
 export const useExpenses = ({
@@ -71,10 +88,15 @@ export const useExpenses = ({
   showModal,
   exchangeRates,
   trips,
+  accounts,
+  categoryRules,
+  updateCategoryRules,
+  onAlertBalance,
 }: UseExpensesParams) => {
   // Filter states
-  const [filterYear, setFilterYear] = useState(new Date().getFullYear());
-  const [filterMonth, setFilterMonth] = useState(new Date().getMonth());
+  // Days 1-7 start on last month: its summary is the useful one
+  const [filterYear, setFilterYear] = useState(() => defaultStatsMonth(new Date()).year);
+  const [filterMonth, setFilterMonth] = useState(() => defaultStatsMonth(new Date()).month);
   const [filterMode, setFilterMode] = useState<FilterMode>('current');
   const [selectedMonths, setSelectedMonths] = useState<string[]>([
     `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`
@@ -83,6 +105,8 @@ export const useExpenses = ({
   const [customEndDate, setCustomEndDate] = useState('');
   const [searchText, setSearchText] = useState('');
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  /** '' = all accounts */
+  const [selectedAccountId, setSelectedAccountId] = useState('');
   const [visibleCount, setVisibleCount] = useState(PAGINATION_SIZE);
 
   // Form state
@@ -91,6 +115,11 @@ export const useExpenses = ({
   // undefined = keep current receipt, null = remove it, string = new compressed photo
   const [receiptDraft, setReceiptDraft] = useState<string | null | undefined>(undefined);
   const [receiptViewUrl, setReceiptViewUrl] = useState<string | null>(null);
+  /**
+   * Balance from the alert pasted into the form and the account its last 4 digits matched.
+   * Applied when the new entry is saved with that account.
+   */
+  const pastedBalanceRef = useRef<{ balance: number; accountId: string } | undefined>(undefined);
 
   // Trips and the preferred currency load from Firebase after the form exists; a new expense should still get them
   const [tripsSeen, setTripsSeen] = useState(trips);
@@ -109,12 +138,14 @@ export const useExpenses = ({
     return [...expenses, ...pendingExpenses].sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime());
   }, [expenses, pendingExpenses]);
 
-  // Computed: Spending only. Every total, chart and budget uses this so income never inflates spend.
-  const spendExpenses = useMemo(() => allExpenses.filter(e => e.type !== 'credit'), [allExpenses]);
+  // Computed: Entries that affect spending (expenses and refunds).
+  // Every total, chart and budget uses this list and sums getSpendAmount (spendFactor).
+  // Income, transfers and investments never count. Refunds subtract.
+  const spendExpenses = useMemo(() => allExpenses.filter(e => spendFactor(e) !== 0), [allExpenses]);
 
   // Computed: Available tags
   const allAvailableTags = useMemo(() => {
-    const customTags = new Set(allExpenses.map(e => e.tag));
+    const customTags = new Set(allExpenses.flatMap(e => [e.tag, ...(e.splits || []).map(s => s.tag)]));
     const combined = new Set([...TAGS, ...Array.from(customTags)]);
     return Array.from(combined).sort();
   }, [allExpenses]);
@@ -136,42 +167,6 @@ export const useExpenses = ({
     return Array.from(yearsSet).sort((a, b) => b - a);
   }, [allExpenses]);
 
-  // Computed: List view filtered expenses
-  const listViewExpenses = useMemo(() => {
-    let filtered = allExpenses;
-
-    // Date filtering based on mode
-    if (filterMode === 'current') {
-      const now = new Date();
-      filtered = filtered.filter(e => {
-        const expDate = e.timestamp;
-        return expDate.getMonth() === now.getMonth() && expDate.getFullYear() === now.getFullYear();
-      });
-    } else if (filterMode === 'selected' && selectedMonths.length > 0) {
-      filtered = filtered.filter(e => {
-        const monthKey = `${e.timestamp.getFullYear()}-${String(e.timestamp.getMonth() + 1).padStart(2, '0')}`;
-        return selectedMonths.includes(monthKey);
-      });
-    } else if (filterMode === 'custom' && customStartDate && customEndDate) {
-      const startDate = new Date(customStartDate);
-      const endDate = new Date(customEndDate);
-      endDate.setHours(23, 59, 59, 999);
-      filtered = filtered.filter(e => e.timestamp >= startDate && e.timestamp <= endDate);
-    }
-
-    // Search filtering
-    if (searchText.trim()) {
-      filtered = filtered.filter(e => e.description.toLowerCase().includes(searchText.toLowerCase()));
-    }
-
-    // Tag filtering
-    if (selectedTags.length > 0) {
-      filtered = filtered.filter(e => selectedTags.includes(e.tag));
-    }
-
-    return filtered;
-  }, [allExpenses, filterMode, selectedMonths, customStartDate, customEndDate, searchText, selectedTags]);
-
   // Helper function to get amount in user's currency with live conversion
   const getAmountInCurrency = useCallback((expense: Expense): number => {
     if (currency === 'INR') {
@@ -192,33 +187,88 @@ export const useExpenses = ({
     }
   }, [currency, exchangeRates]);
 
+  // Computed: Parsed search ("swiggy last month", ">500")
+  const searchQuery = useMemo(() => parseSearch(searchText.trim(), new Date()), [searchText]);
+
+  // Computed: List view filtered expenses
+  const listViewExpenses = useMemo(() => {
+    let filtered = allExpenses;
+
+    // Date filtering based on mode. Dates typed in the search override the period chips.
+    if (hasDateFilter(searchQuery)) {
+      // Search sets the dates
+    } else if (filterMode === 'current') {
+      const now = new Date();
+      filtered = filtered.filter(e => {
+        const expDate = e.timestamp;
+        return expDate.getMonth() === now.getMonth() && expDate.getFullYear() === now.getFullYear();
+      });
+    } else if (filterMode === 'selected' && selectedMonths.length > 0) {
+      filtered = filtered.filter(e => {
+        const monthKey = `${e.timestamp.getFullYear()}-${String(e.timestamp.getMonth() + 1).padStart(2, '0')}`;
+        return selectedMonths.includes(monthKey);
+      });
+    } else if (filterMode === 'custom' && customStartDate && customEndDate) {
+      // Local midnight: a bare YYYY-MM-DD parses as UTC and shifts the range by the time zone offset
+      const startDate = new Date(`${customStartDate}T00:00:00`);
+      const endDate = new Date(`${customEndDate}T23:59:59.999`);
+      filtered = filtered.filter(e => e.timestamp >= startDate && e.timestamp <= endDate);
+    }
+
+    // Search filtering: description, note, tags and account name
+    if (searchText.trim()) {
+      filtered = filtered.filter(e => matchesSearch(
+        searchQuery,
+        { amount: e.amount, convertedAmount: getAmountInCurrency(e), dateStr: e.dateStr },
+        [e.description, e.note, e.tag, e.person, ...(e.splits || []).map(s => s.tag), e.accountId && accounts[e.accountId]?.name].filter(Boolean).join(' ').toLowerCase()
+      ));
+    }
+
+    // Tag filtering
+    if (selectedTags.length > 0) {
+      filtered = filtered.filter(e => selectedTags.some(tag => hasTag(e, tag)));
+    }
+
+    // Account filtering: money out of the account, and transfers into it
+    if (selectedAccountId) {
+      filtered = filtered.filter(e => e.accountId === selectedAccountId || (e.type === 'transfer' && e.toAccountId === selectedAccountId));
+    }
+
+    return filtered;
+  }, [allExpenses, filterMode, selectedMonths, customStartDate, customEndDate, searchText, searchQuery, selectedTags, selectedAccountId, accounts, getAmountInCurrency]);
+
+
+  /** Signed contribution to spending: refunds negative, income/transfers/investments 0 */
+  const getSpendAmount = useCallback((expense: Expense) => spendFactor(expense) * getAmountInCurrency(expense), [getAmountInCurrency]);
+
   // Computed: List view totals (spend and income kept apart)
   const { listViewTotal, listViewIncome } = useMemo(() => {
     let spend = 0;
     let income = 0;
     for (const expense of listViewExpenses) {
-      if (expense.type === 'credit') income += getAmountInCurrency(expense);
-      else spend += getAmountInCurrency(expense);
+      if (expense.type === 'credit') income += incomeShare(expense) * getAmountInCurrency(expense);
+      else spend += getSpendAmount(expense);
     }
     return { listViewTotal: spend, listViewIncome: income };
-  }, [listViewExpenses, getAmountInCurrency]);
+  }, [listViewExpenses, getAmountInCurrency, getSpendAmount]);
 
-  // Computed: Stats view month (list shows income too; totals are split)
-  const { filteredExpenses, monthlyTotal, monthlyIncome, prevMonthTotal } = useMemo(() => {
+  // Computed: Stats view month. The list shows every entry. The totals split into cash flow.
+  const { filteredExpenses, monthlyTotal, monthlyIncome, monthlyInvested, prevMonthTotal } = useMemo(() => {
     const inMonth = (expense: Expense, year: number, month: number) =>
       expense.timestamp.getMonth() === month && expense.timestamp.getFullYear() === year;
-    const sum = (list: Expense[]) => list.reduce((total, expense) => total + getAmountInCurrency(expense), 0);
+    const sum = (list: Expense[], amountOf: (e: Expense) => number) => list.reduce((total, expense) => total + amountOf(expense), 0);
 
     const filtered = allExpenses.filter(expense => inMonth(expense, filterYear, filterMonth));
     const prev = new Date(filterYear, filterMonth - 1, 1);
 
     return {
       filteredExpenses: filtered,
-      monthlyTotal: sum(filtered.filter(e => e.type !== 'credit')),
-      monthlyIncome: sum(filtered.filter(e => e.type === 'credit')),
-      prevMonthTotal: sum(spendExpenses.filter(e => inMonth(e, prev.getFullYear(), prev.getMonth()))),
+      monthlyTotal: sum(filtered, getSpendAmount),
+      monthlyIncome: sum(filtered, e => incomeShare(e) * getAmountInCurrency(e)),
+      monthlyInvested: sum(filtered, e => investedShare(e) * getAmountInCurrency(e)),
+      prevMonthTotal: sum(spendExpenses.filter(e => inMonth(e, prev.getFullYear(), prev.getMonth())), getSpendAmount),
     };
-  }, [allExpenses, spendExpenses, filterMonth, filterYear, getAmountInCurrency]);
+  }, [allExpenses, spendExpenses, filterMonth, filterYear, getAmountInCurrency, getSpendAmount]);
 
   // Computed: Annual totals
   const annualTotals = useMemo<AnnualTotal[]>(() => {
@@ -235,12 +285,12 @@ export const useExpenses = ({
 
     currentYearExpenses.forEach(expense => {
       const month = timestampToDate(expense.timestamp).getMonth();
-      totals[month].total += getAmountInCurrency(expense);
+      totals[month].total += getSpendAmount(expense);
       totals[month].count += 1;
     });
 
     return Object.values(totals);
-  }, [spendExpenses, filterYear, getAmountInCurrency]);
+  }, [spendExpenses, filterYear, getSpendAmount]);
 
   // Computed: Filter date string
   const filterDateString = useMemo(() => {
@@ -296,12 +346,13 @@ export const useExpenses = ({
     setForm(prev => ({ ...prev, ...values }));
   }, []);
 
-  /** "450 swiggy" → amount, description and a tag guess */
+  /** "450 swiggy" → amount, description and a tag guess (the user's rules first) */
   const applyQuickEntry = useCallback((text: string) => {
     const { amount, description } = parseQuickEntry(text);
-    const tag = guessTag(description, allExpenses);
-    setForm(prev => ({ ...prev, amount, description, ...(tag ? { tag } : {}) }));
-  }, [allExpenses]);
+    const rule = matchCategoryRule(description, categoryRules);
+    const tag = rule?.tag || guessTag(description, allExpenses);
+    setForm(prev => ({ ...prev, amount, description, ...(tag ? { tag } : {}), ...(rule?.type ? { type: rule.type } : {}) }));
+  }, [allExpenses, categoryRules]);
 
   /**
    * Fills the form from a bank SMS / alert text using the Gmail parser
@@ -309,18 +360,25 @@ export const useExpenses = ({
    */
   const applySmsText = useCallback((text: string): boolean => {
     const parsed = parseTransactionEmail({ id: 'clipboard', subject: text, body: text, date: Date.now() });
+    pastedBalanceRef.current = undefined;
     if (!parsed) return false;
-    const tag = guessTag(parsed.description, allExpenses) || parsed.suggestedTag;
+    const rule = matchCategoryRule(`${parsed.merchantName || ''} ${parsed.description}`, categoryRules);
+    const tag = rule?.tag || guessTag(parsed.description, allExpenses) || parsed.suggestedTag;
+    const last4 = extractAccountLast4(text.slice(0, 4000)); // bounded like the parser
+    const accountId = Object.entries(accounts).find(([, a]) => !a.closed && last4 && a.last4 === last4)?.[0];
+    // Without a matched account, the balance belongs to no account the form can hold
+    if (accountId && parsed.balanceAfter !== undefined) pastedBalanceRef.current = { balance: parsed.balanceAfter, accountId };
     setForm(prev => ({
       ...prev,
       amount: String(parsed.amount),
-      description: parsed.description,
+      description: rule?.description || parsed.description,
       currency: parsed.currency,
-      type: parsed.transactionType,
+      type: rule?.type || parsed.transactionType,
       tag,
+      ...(accountId ? { accountId } : {}),
     }));
     return true;
-  }, [allExpenses]);
+  }, [allExpenses, categoryRules, accounts]);
 
   const handleReceiptFile = useCallback(async (file: File) => {
     try {
@@ -349,21 +407,88 @@ export const useExpenses = ({
     setForm(createEmptyForm(currency, trips));
     setEditingExpenseId(null);
     setReceiptDraft(undefined);
+    pastedBalanceRef.current = undefined;
     setView('list');
   }, [currency, trips, setView]);
 
-  // Handlers: Add/Edit expense
-  const handleAddExpense = useCallback(async (e: React.FormEvent) => {
-    e.preventDefault();
+  /**
+   * Saves many changed entries at once (bulk retag, linking entries to a new account).
+   * Local entries update in place. Synced entries go to Firebase in one atomic write.
+   * @throws Error when synced entries change but the user is signed out or offline
+   */
+  const updateExpenses = useCallback(async (changed: Expense[]) => {
+    const local = new Map(changed.filter(e => e.syncStatus === 'pending').map(e => [e.id, e]));
+    const synced = changed.filter(e => e.syncStatus !== 'pending');
+    if (synced.length > 0) {
+      if (!db || !user) throw new Error('Sign in to change synced entries.');
+      // RTDB keeps offline writes in memory only, so a closed app would lose them
+      if (!isOnline) throw new Error('Cannot change synced entries while offline. Try again when online.');
+      await updateExpensesInFirebase(db, user.uid, synced);
+    }
+    if (local.size > 0) {
+      setPendingExpenses(prev => {
+        const next = prev.map(e => local.get(e.id) || e);
+        saveAllExpensesToLocalStorage(expenses, next);
+        return next;
+      });
+    }
+  }, [db, user, isOnline, expenses, setPendingExpenses, saveAllExpensesToLocalStorage]);
 
-    const { amount, description, tag, date, time, currency: formCurrency, type, tripId } = form;
+  /**
+   * Deletes many entries at once (bulk edit). Synced entries go in one atomic Firebase write.
+   * @throws Error when synced entries are in the list but the user is signed out
+   */
+  const deleteExpenses = useCallback(async (list: Expense[]) => {
+    const local = new Set(list.filter(e => e.syncStatus === 'pending').map(e => e.id));
+    const synced = list.filter(e => e.syncStatus !== 'pending').map(e => e.id);
+    if (synced.length > 0) {
+      if (!db || !user) throw new Error('Sign in to delete synced entries.');
+      await deleteExpensesFromFirebase(db, user.uid, synced);
+    }
+    if (local.size > 0) {
+      setPendingExpenses(prev => {
+        const next = prev.filter(e => !local.has(e.id));
+        saveAllExpensesToLocalStorage(expenses, next);
+        return next;
+      });
+    }
+  }, [db, user, expenses, setPendingExpenses, saveAllExpensesToLocalStorage]);
+
+  /**
+   * After a tag fix: offer a category rule for this description, then offer to retag past entries
+   * with the same description. Each modal opens after the last one closes.
+   */
+  const offerTagRule = useCallback((expense: Expense) => {
+    const fix = ruleForTagFix(expense.description, expense.tag, categoryRules);
+    const retag = entriesToRetag(allExpenses, expense);
+    const fail = (error: Error) => showModal('Error', `Could not save: ${error.message}`);
+    const offerRetag = () => {
+      if (retag.length === 0) return;
+      setTimeout(() => showModal(
+        'Retag Past Entries?',
+        `${retag.length} other "${expense.description}" ${retag.length === 1 ? 'entry has' : 'entries have'} a different tag. Tag ${retag.length === 1 ? 'it' : 'them'} ${expense.tag}?`,
+        true,
+        () => { updateExpenses(retag.map(e => ({ ...e, tag: expense.tag }))).catch(fail); }
+      ), 0);
+    };
+    if (!fix) return offerRetag();
+    showModal(
+      'Always Tag Like This?',
+      `Tag new entries that contain "${fix.rule.match}" as ${fix.rule.tag}? You can change rules in Settings.`,
+      true,
+      () => { updateCategoryRules(fix.rules).catch(fail); offerRetag(); },
+      offerRetag
+    );
+  }, [categoryRules, allExpenses, showModal, updateExpenses, updateCategoryRules]);
+
+  // Handlers: Add/Edit expense
+  const saveExpense = useCallback(async () => {
+    const { amount, description, tag, date, time, currency: formCurrency, type, tripId, accountId, toAccountId, note } = form;
     const amountFloat = parseFloat(amount);
     const currentUserId = user?.uid || 'offline-user';
-
-    if (isNaN(amountFloat) || amountFloat <= 0 || !description || !date || !time) {
-      showModal("Invalid Input", "Please ensure the amount is positive and all fields are filled.");
-      return;
-    }
+    const splits = type === 'transfer' ? undefined : buildSplits(tag, amountFloat, form.splits) as Expense['splits'];
+    // A pasted alert has no reliable time. The balance is as of the date and time saved on the entry.
+    const pastedBalance = editingExpenseId ? undefined : pastedBalanceRef.current;
 
     try {
       setLoading(true);
@@ -390,6 +515,28 @@ export const useExpenses = ({
         rates
       );
 
+      // Fields the form owns. undefined clears an optional field (the serializer omits it).
+      const fields = {
+        amount: amountFloat,
+        currency: formCurrency || currency,
+        amountINR,
+        amountUSD,
+        description: description.trim(),
+        tag,
+        timestamp: dateTime,
+        dateStr: date,
+        timeStr: time,
+        type: type === 'debit' ? undefined : type,
+        tripId: tripId || undefined,
+        accountId: accountId || undefined,
+        toAccountId: type === 'transfer' && toAccountId ? toAccountId : undefined,
+        note: note.trim() || undefined,
+        splits,
+        // Refunds and transfers ignore the person (the serializer drops it too)
+        person: type === 'debit' || type === 'credit' ? form.person.trim().slice(0, 60) || undefined : undefined,
+        personAmount: (type === 'debit' || type === 'credit') && form.person.trim() && parseFloat(form.personAmount) > 0 ? parseFloat(form.personAmount) : undefined,
+      };
+
       // EDITING MODE
       if (editingExpenseId) {
         const existingExpense = allExpenses.find(e => e.id === editingExpenseId);
@@ -399,20 +546,7 @@ export const useExpenses = ({
           return;
         }
 
-        const updatedExpense: Expense = {
-          ...existingExpense,
-          amount: amountFloat,
-          currency: formCurrency || currency,
-          amountINR,
-          amountUSD,
-          description: description.trim(),
-          tag,
-          timestamp: dateTime,
-          dateStr: date,
-          timeStr: time,
-          type: type === 'credit' ? 'credit' : undefined,
-          tripId: tripId || undefined,
-        };
+        const updatedExpense: Expense = { ...existingExpense, ...fields };
 
         if (existingExpense.syncStatus === 'synced' && isOnline && db && user) {
           const { id, syncStatus, ...expenseData } = updatedExpense;
@@ -427,6 +561,7 @@ export const useExpenses = ({
 
         handleFormClose();
         setLoading(false);
+        if (existingExpense.tag !== updatedExpense.tag) offerTagRule(updatedExpense);
         return;
       }
 
@@ -434,18 +569,8 @@ export const useExpenses = ({
       const newExpense: Expense = {
         id: `local-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
         userId: currentUserId,
-        amount: amountFloat,
-        currency: formCurrency || currency,
-        amountINR,
-        amountUSD,
-        description: description.trim(),
-        tag,
-        timestamp: dateTime,
-        dateStr: date,
-        timeStr: time,
+        ...fields,
         syncStatus: 'pending',
-        ...(type === 'credit' ? { type: 'credit' as const } : {}),
-        ...(tripId ? { tripId } : {}),
       };
 
       if (isOnline && isAuthenticated && db && user) {
@@ -466,7 +591,7 @@ export const useExpenses = ({
 
             showModal(
               "Saved Locally",
-              "⚠️ Firebase permission denied. Your expense was saved locally and will sync when you fix Firebase security rules.\n\nUpdate your Firebase Realtime Database rules to:\n{\n  \"rules\": {\n    \"users\": {\n      \"$uid\": {\n        \".read\": \"$uid === auth.uid\",\n        \".write\": \"$uid === auth.uid\"\n      }\n    }\n  }\n}"
+              "⚠️ Firebase permission denied. Your expense was saved locally and will sync when you fix Firebase security rules.\n\nUpdate your Firebase Realtime Database rules from firebase-rules.json in the repository."
             );
           } else {
             throw firebaseError;
@@ -482,6 +607,9 @@ export const useExpenses = ({
         if (receiptDraft) {
           showModal('Receipt Not Saved', 'Receipts need you to be online and signed in. The expense was saved without it.');
         }
+      }
+      if (pastedBalance && pastedBalance.accountId === accountId) {
+        onAlertBalance?.({ accountId, balance: pastedBalance.balance, currency: formCurrency || currency, dateStr: date, timeStr: time });
       }
     } catch (error: any) {
       console.error("Error adding/updating expense:", error);
@@ -507,7 +635,47 @@ export const useExpenses = ({
     saveAllExpensesToLocalStorage,
     addExpenseToFirebase,
     updateExpenseInFirebase,
+    offerTagRule,
+    onAlertBalance,
   ]);
+
+
+  const handleAddExpense = useCallback((e: React.FormEvent) => {
+    e.preventDefault();
+    const { amount, description, tag, date, time, type, accountId, toAccountId } = form;
+    const amountFloat = parseFloat(amount);
+
+    if (isNaN(amountFloat) || amountFloat <= 0 || !description || !date || !time) {
+      showModal("Invalid Input", "Please ensure the amount is positive and all fields are filled.");
+      return;
+    }
+    if (type === 'transfer' && accountId && accountId === toAccountId) {
+      showModal("Invalid Transfer", "Pick two different accounts.");
+      return;
+    }
+    const splits = type === 'transfer' ? undefined : buildSplits(tag, amountFloat, form.splits);
+    if (typeof splits === 'string') {
+      showModal("Invalid Split", splits);
+      return;
+    }
+    if (form.person.trim() && parseFloat(form.personAmount) > amountFloat) {
+      showModal("Invalid Amount", "The person's part cannot be more than the amount.");
+      return;
+    }
+
+    // Catches an entry typed by hand after an SMS/Gmail import already logged the same payment
+    const duplicate = editingExpenseId ? undefined : findPossibleDuplicate(amountFloat, new Date(`${date}T${time}:00`).getTime(), allExpenses);
+    if (duplicate) {
+      showModal(
+        'Possible Duplicate',
+        `"${duplicate.description}" on ${duplicate.dateStr} has the same amount. Save this one anyway?`,
+        true,
+        () => { saveExpense(); }
+      );
+      return;
+    }
+    return saveExpense();
+  }, [form, editingExpenseId, allExpenses, showModal, saveExpense]);
 
   // Handlers: Edit expense
   const handleEditExpense = useCallback((id: string) => {
@@ -527,8 +695,15 @@ export const useExpenses = ({
       date: expense.dateStr,
       time: expense.timeStr,
       currency: expense.currency,
-      type: expense.type === 'credit' ? 'credit' : 'debit',
+      type: expense.type || 'debit',
       tripId: expense.tripId || '',
+      accountId: expense.accountId || '',
+      toAccountId: expense.toAccountId || '',
+      note: expense.note || '',
+      // The main tag's part is whatever the others leave
+      splits: (expense.splits || []).filter(s => s.tag !== expense.tag).map(s => ({ tag: s.tag, amount: String(s.amount) })),
+      person: expense.person || '',
+      personAmount: expense.personAmount !== undefined ? String(expense.personAmount) : '',
     });
     setEditingExpenseId(id);
     setReceiptDraft(undefined);
@@ -617,6 +792,10 @@ export const useExpenses = ({
     setSearchText,
     selectedTags,
     setSelectedTags,
+    selectedAccountId,
+    setSelectedAccountId,
+    updateExpenses,
+    deleteExpenses,
     visibleCount,
     setVisibleCount,
 
@@ -629,9 +808,12 @@ export const useExpenses = ({
     listViewExpenses,
     listViewTotal,
     listViewIncome,
+    /** Dates typed in the search ("last month"), which replace the period chips */
+    searchRange: searchQuery.from ? { from: searchQuery.from, to: searchQuery.to! } : null,
     filteredExpenses,
     monthlyTotal,
     monthlyIncome,
+    monthlyInvested,
     prevMonthTotal,
     annualTotals,
     filterDateString,

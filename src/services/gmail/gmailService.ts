@@ -9,12 +9,27 @@ export interface GmailMessage {
     subject: string;
     body: string;
     date: number;
+    from?: string;
 }
 
 /**
- * Helper to get the Google access token from local storage
+ * Gmail access token, in memory only. The token can read the whole inbox, so the app does not keep it in
+ * browser storage, where any script on the origin can read it. After a reload, the user taps "Sync with Gmail" again.
+ * ponytail: fixed 55-minute lifetime (Google issues 60), read expires_in if the sign-in flow ever exposes it.
  */
-const getAccessToken = () => localStorage.getItem('google_access_token');
+const TOKEN_LIFETIME_MS = 55 * 60 * 1000;
+let gmailToken: { value: string; expiresAt: number } | null = null;
+
+// Older versions kept the token in localStorage. Remove it.
+try { localStorage.removeItem('google_access_token'); } catch { /* storage blocked */ }
+
+export const setGmailToken = (value: string) => { gmailToken = { value, expiresAt: Date.now() + TOKEN_LIFETIME_MS }; };
+export const clearGmailToken = () => { gmailToken = null; };
+/** @returns the token, or null when there is none or it has expired */
+export const getGmailToken = () => (gmailToken && gmailToken.expiresAt > Date.now() ? gmailToken.value : null);
+export const gmailTokenExpiresAt = () => gmailToken?.expiresAt ?? 0;
+
+const getAccessToken = getGmailToken;
 
 /**
  * Helper to clean and decode email text
@@ -106,6 +121,7 @@ export const fetchGmailMessages = async (
             const errorMessage = errorData.error?.message || listResponse.statusText;
 
             if (listResponse.status === 401) {
+                clearGmailToken();
                 throw new Error('Authentication expired. Please sign in again.');
             }
             throw new Error(`Gmail API error: ${errorMessage}`);
@@ -155,6 +171,7 @@ export const fetchGmailMessages = async (
                     subject,
                     body,
                     date,
+                    from: headers.find((h: { name: string }) => h.name === 'From')?.value || '',
                 });
             } catch (error) {
                 console.error(`Error fetching message ${message.id}:`, error);

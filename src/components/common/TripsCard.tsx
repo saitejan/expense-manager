@@ -7,10 +7,11 @@ import { Plane, ChevronDown, ChevronRight } from 'lucide-react';
 import type { Expense, ExchangeRates, Trip } from '../../types';
 import { formatAmount, getExpenseAmountInCurrency } from '../../utils';
 import { TransactionList } from './TransactionList';
+import { spendFactor, spendSign, spendParts } from '../../utils/money';
 
 interface TripsCardProps {
   trips: Record<string, Trip>;
-  /** Spending only (no income) */
+  /** Entries that affect spending (expenses and refunds) */
   expenses: Expense[];
   exchangeRates: ExchangeRates | null;
   currency: string;
@@ -31,8 +32,8 @@ export const TripsCard: React.FC<TripsCardProps> = ({ trips, expenses, exchangeR
       let total = 0;
       for (const expense of tripExpenses) {
         const amount = getExpenseAmountInCurrency(expense, trip.currency, exchangeRates);
-        total += amount;
-        byTag[expense.tag] = (byTag[expense.tag] || 0) + amount;
+        total += spendFactor(expense) * amount;
+        for (const [tag, share] of spendParts(expense)) byTag[tag] = (byTag[tag] || 0) + spendSign(expense) * amount * share;
       }
       const days = Math.round((new Date(trip.endDate).getTime() - new Date(trip.startDate).getTime()) / DAY_MS) + 1;
       const topTags = Object.entries(byTag).sort(([, a], [, b]) => b - a).slice(0, 3);
