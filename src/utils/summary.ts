@@ -105,12 +105,13 @@ export const spendCalendar = (month: string, totals: Map<string, number>): (Cale
   const days = new Date(year, m, 0).getDate();
   const lead = (new Date(year, m - 1, 1).getDay() + 6) % 7;
   const positive = [...totals].filter(([d, v]) => d.startsWith(month) && v > 0).map(([, v]) => v).sort((a, b) => a - b);
-  const cuts = [0.2, 0.4, 0.6, 0.8].map(p => positive[Math.floor(p * (positive.length - 1))]);
+  // Share of spending days at or below this amount, in fifths. The largest day (and a single day) is always 5.
+  const bucketOf = (amount: number) => Math.max(1, Math.ceil((5 * positive.filter(v => v <= amount).length) / positive.length));
   const cells: (CalendarDay | null)[] = Array(lead).fill(null);
   for (let day = 1; day <= days; day++) {
     const date = `${month}-${String(day).padStart(2, '0')}`;
     const amount = round(totals.get(date) || 0);
-    cells.push({ date, day, amount, bucket: amount > 0 ? 1 + cuts.filter(c => amount > c).length : 0 });
+    cells.push({ date, day, amount, bucket: amount > 0 ? bucketOf(amount) : 0 });
   }
   return cells;
 };

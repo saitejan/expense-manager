@@ -503,7 +503,7 @@ const cal = spendCalendar('2026-12', new Map([['2026-12-01', 10], ['2026-12-02',
 assert.equal(cal[0], null);
 assert.equal(cal.length, 1 + 31);
 assert.deepEqual(cal.slice(1, 8).map(c => c!.bucket), [1, 2, 3, 4, 5, 0, 0]); // a refund day counts as no spending
-assert.deepEqual(spendCalendar('2026-12', new Map([['2026-12-09', 7]]))[9], { date: '2026-12-09', day: 9, amount: 7, bucket: 1 });
+assert.deepEqual(spendCalendar('2026-12', new Map([['2026-12-09', 7]]))[9], { date: '2026-12-09', day: 9, amount: 7, bucket: 5 }); // a single spending day is the busiest day
 
 // ReDoS: the parser reads only the start of a long hostile email, so this returns quickly
 const hostileBody = 'Rs.450 debited from A/c XX1234 at ' + 'a '.repeat(200_000) + 'x';

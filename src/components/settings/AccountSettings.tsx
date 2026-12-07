@@ -90,6 +90,12 @@ export const AccountSettings: React.FC<AccountSettingsProps> = ({
   accounts, currency, onSave, onImportStatement, defaultAccountId, onSetDefault, suggestions, onAddSuggestion, onDismissSuggestion,
 }) => {
   const [draft, setDraft] = useState<Draft>(() => emptyDraft(currency));
+  // A new account starts in the preferred currency, also after the user changes that currency
+  const [seenCurrency, setSeenCurrency] = useState(currency);
+  if (seenCurrency !== currency) {
+    setSeenCurrency(currency);
+    if (!draft.name) setDraft({ ...draft, currency });
+  }
   const [editingId, setEditingId] = useState<string | null>(null);
   const set = (field: keyof Draft, value: string | boolean) => setDraft(prev => ({ ...prev, [field]: value }));
 
