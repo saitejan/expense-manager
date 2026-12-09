@@ -24,6 +24,10 @@
  * Without READ_TOKEN the script refuses every request. Anyone with the URL and the token can
  * add rows and read your sheets, so keep both private.
  *
+ * INVESTMENTS: action "investments" replaces the "investments_mcp" tab with the family holdings snapshot
+ * pushed by pr/portfolio/build_family_xlsx.py (same token). Add "investments_mcp" to READ_SHEETS if the
+ * app should read it.
+ *
  * OPTIONAL: READ_SHEETS = a comma-separated list of tab names, e.g. "Holdings,INDmoney".
  * When set, the app can list and read only these tabs (net worth). Export still writes to SHEET_NAME.
  *
@@ -88,6 +92,10 @@ function doPost(e) {
             return json(readSheets(data));
         }
 
+        if (data.action === 'investments') {
+            return json(replaceInvestments(data.rows));
+        }
+
         if (data.action === 'export') {
             if (!Array.isArray(data.expenses)) return json({ success: false, message: 'No expenses in the request.' });
             return json(exportExpenses(data.expenses));
@@ -109,6 +117,60 @@ function doPost(e) {
  */
 function safeCell(value) {
     return typeof value === 'string' && /^[=+\-@\t\r]/.test(value) ? "'" + value : value;
+}
+
+// Tab for the family holdings pushed by pr/portfolio/build_family_xlsx.py. Fixed here, not taken
+// from the request, so a token holder cannot overwrite any other tab.
+const INVESTMENTS_SHEET = 'investments_mcp';
+const MAX_INVESTMENT_ROWS = 2000;
+
+/**
+ * Replace the investments_mcp tab with a full snapshot:
+ *   { action: 'investments', token, rows: [[header...], [row...], ...] }
+ * Every row must have the header's length. Writes first, then clears leftover rows, so a failed
+ * write never leaves the tab empty. The tab gets a TOTAL row (SUM formulas) above the header.
+ */
+function replaceInvestments(rows) {
+    if (!Array.isArray(rows) || rows.length < 2 || rows.length > MAX_INVESTMENT_ROWS + 1) {
+        return { success: false, message: 'rows must be a header plus 1-' + MAX_INVESTMENT_ROWS + ' rows.' };
+    }
+    const width = Array.isArray(rows[0]) ? rows[0].length : 0;
+    if (width === 0 || width > 50 || rows.some(r => !Array.isArray(r) || r.length !== width)) {
+        return { success: false, message: 'Every row must be an array with the header length (max 50).' };
+    }
+    const values = rows.map(r => r.map(v => (v === null || v === undefined) ? '' : safeCell(v)));
+
+    const spreadsheet = SPREADSHEET_ID ? SpreadsheetApp.openById(SPREADSHEET_ID) : SpreadsheetApp.getActiveSpreadsheet();
+    const sheet = spreadsheet.getSheetByName(INVESTMENTS_SHEET) || spreadsheet.insertSheet(INVESTMENTS_SHEET);
+    // Row 1: live totals. Row 2: header. Rows 3+: data.
+    const col = name => rows[0].indexOf(name);
+    const letter = i => String.fromCharCode(65 + i); // width <= 50, totals columns sit in A-Z
+    const totals = new Array(width).fill('');
+    totals[0] = 'TOTAL';
+    ['invested_amount', 'market_value', 'total_pnl'].forEach(name => {
+        const i = col(name);
+        if (i > 0 && i < 26) totals[i] = '=SUM(' + letter(i) + '3:' + letter(i) + ')';
+    });
+    const inv = col('invested_amount'), pnl = col('total_pnl'), pct = col('pnl_per');
+    if (pct > 0 && inv > 0 && pnl > 0 && pct < 26) {
+        totals[pct] = '=IFERROR(ROUND(' + letter(pnl) + '1/' + letter(inv) + '1*100,2),"")';
+    }
+
+    const lock = LockService.getScriptLock();
+    lock.waitLock(30000);
+    try {
+        sheet.getRange(2, 1, values.length, width).setValues(values);
+        sheet.getRange(1, 1, 1, width).setValues([totals]); // formulas built here, not from the request
+        const used = values.length + 1, lastRow = sheet.getLastRow(), lastCol = sheet.getLastColumn();
+        if (lastRow > used) sheet.getRange(used + 1, 1, lastRow - used, lastCol).clearContent();
+        if (lastCol > width) sheet.getRange(1, width + 1, lastRow, lastCol - width).clearContent();
+    } finally {
+        lock.releaseLock();
+    }
+    sheet.setFrozenRows(2);
+    sheet.getRange(1, 1, 1, width).setFontWeight('bold').setBackground('#DDEBF7').setFontColor('#000000');
+    sheet.getRange(2, 1, 1, width).setFontWeight('bold').setBackground('#1F4E78').setFontColor('#FFFFFF');
+    return { success: true, message: 'Wrote ' + (values.length - 1) + ' rows to ' + INVESTMENTS_SHEET + '.' };
 }
 
 /**
