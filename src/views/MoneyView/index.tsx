@@ -4,7 +4,7 @@
  */
 
 import React, { useMemo, useState } from 'react';
-import { TrendingUp, RefreshCw, Landmark, CreditCard, CalendarPlus, Users, Plus, Trash2, Settings2, X, ChevronRight, UserRound, PieChart } from 'lucide-react';
+import { TrendingUp, RefreshCw, Landmark, CreditCard, CalendarPlus, Users, Plus, Trash2, Settings2, X, ChevronRight, ChevronDown, UserRound, PieChart } from 'lucide-react';
 import type { Account, Budgets, Expense, ExchangeRates, ManualAsset, NetWorthSettings, RecurringRule } from '../../types';
 import type { Household } from '../../hooks/useHousehold';
 import { formatAmount, showModal } from '../../utils';
@@ -96,6 +96,16 @@ const STATUS_CLASS = { paid: 'bg-green-100 text-green-700', upcoming: 'bg-gray-1
 const SLICE_CLASS = ['text-indigo-500', 'text-pink-500', 'text-amber-500', 'text-teal-500', 'text-purple-500', 'text-orange-500', 'text-cyan-500', 'text-gray-400'];
 
 /** Donut of positive values. Slices after the 7th merge into "Other". Plain SVG keeps Recharts out of the main chunk. */
+/** Gain or loss with its percent of the invested amount, e.g. "+₹1,200 (+12.5%)" */
+const GainText: React.FC<{ gain: number; percent: number | null; currency: string }> = ({ gain, percent, currency }) => {
+  const sign = gain >= 0 ? '+' : '';
+  return (
+    <span className={`block text-xs ${gain >= 0 ? 'text-green-600' : 'text-red-600'}`}>
+      {sign}{formatAmount(gain, currency, { whole: true })}{percent !== null && ` (${sign}${percent.toFixed(1)}%)`}
+    </span>
+  );
+};
+
 const Donut: React.FC<{ slices: [string, number][]; label: string }> = ({ slices, label }) => {
   const positive = slices.filter(([, v]) => v > 0);
   const shown: [string, number][] = positive.length > SLICE_CLASS.length
@@ -274,6 +284,8 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
   const [refreshing, setRefreshing] = useState(false);
   /** Show the sheet holdings of one family member. '' shows all. */
   const [member, setMember] = useState('');
+  /** Sheet group whose holdings are open in the list */
+  const [openGroup, setOpenGroup] = useState<string | null>(null);
   const [manualDraft, setManualDraft] = useState<{ name: string; kind: ManualAsset['kind']; value: string; currency: string } | null>(null);
   const today = todayStr();
 
@@ -316,12 +328,12 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
   }, [netWorth]);
   const people = useMemo(() => personBalances(expenses, currency, exchangeRates), [expenses, currency, exchangeRates]);
 
-  /** Gain per sheet group, in the user's currency */
+  /** Gain per sheet group, in the user's currency, and as a percent of the invested amount */
   const groupGains = useMemo(() => {
-    const result = new Map<string, number>();
+    const result = new Map<string, { gain: number; percent: number | null }>();
     for (const [group] of groupHoldings(holdings)) {
       const g = holdingGain(holdings.filter(h => (h.group || 'Investments') === group));
-      if (g) result.set(group, toCurrency(g.gain, netWorth!.currency));
+      if (g) result.set(group, { gain: toCurrency(g.gain, netWorth!.currency), percent: g.invested > 0 ? g.gain / g.invested * 100 : null });
     }
     return result;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -339,12 +351,15 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [netWorth, accountRows, currency, exchangeRates]);
 
-  /** Net worth parts in the user's currency */
+  /**
+   * Net worth parts in the user's currency. Accounts and manual assets have no member,
+   * so a member filter shows that member's sheet holdings only.
+   */
   const parts = useMemo(() => [
     ...groupHoldings(holdings).map(([group, value]): [string, number] => [group, toCurrency(value, netWorth!.currency)]),
-    ...otherParts,
+    ...(member ? [] : otherParts),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  ], [netWorth, holdings, otherParts, currency, exchangeRates]);
+  ], [netWorth, holdings, member, otherParts, currency, exchangeRates]);
 
   const total = parts.reduce((s, [, v]) => s + v, 0);
   const history = Object.entries(netWorth?.history || {}).sort(([a], [b]) => a.localeCompare(b)).slice(-12);
@@ -510,19 +525,45 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
           </p>
         ) : (
           <ul className="divide-y divide-gray-100">
-            {parts.map(([name, value]) => (
-              <li key={name} className="flex justify-between py-2 text-sm">
-                <span className="text-gray-700">{name}</span>
-                <span className="text-right">
-                  <span className={`font-semibold ${value < 0 ? 'text-red-600' : 'text-gray-900'}`}>{formatAmount(value, currency, { whole: true })}</span>
-                  {groupGains.has(name) && (
-                    <span className={`block text-xs ${groupGains.get(name)! >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-                      {groupGains.get(name)! >= 0 ? '+' : ''}{formatAmount(groupGains.get(name)!, currency, { whole: true })}
+            {parts.map(([name, value]) => {
+              const groupGain = groupGains.get(name);
+              const inGroup = holdings.filter(h => (h.group || 'Investments') === name);
+              const rows = openGroup === name ? [...inGroup].sort((a, b) => b.value - a.value) : [];
+              return (
+                <li key={name} className="py-2 text-sm">
+                  <button onClick={() => inGroup.length > 0 && setOpenGroup(openGroup === name ? null : name)} disabled={inGroup.length === 0}
+                    aria-expanded={inGroup.length > 0 ? openGroup === name : undefined}
+                    className="w-full flex justify-between text-left disabled:cursor-default">
+                    <span className="text-gray-700 flex items-center gap-1">
+                      {inGroup.length > 0 && <ChevronDown className={`w-3 h-3 text-gray-400 transition-transform ${openGroup === name ? 'rotate-180' : ''}`} />}
+                      {name}
                     </span>
+                    <span className="text-right">
+                      <span className={`font-semibold ${value < 0 ? 'text-red-600' : 'text-gray-900'}`}>{formatAmount(value, currency, { whole: true })}</span>
+                      {groupGain && <GainText gain={groupGain.gain} percent={groupGain.percent} currency={currency} />}
+                    </span>
+                  </button>
+                  {rows.length > 0 && (
+                    <ul className="mt-2 ml-4 pl-2 border-l border-gray-100 space-y-1">
+                      {rows.map((h, i) => (
+                        <li key={i} className="flex justify-between gap-2 text-xs">
+                          <span className="min-w-0 text-gray-600">
+                            <span className="block truncate">{h.name}</span>
+                            {!member && h.member && <span className="block text-gray-400 truncate">{h.member}</span>}
+                          </span>
+                          <span className="text-right shrink-0">
+                            <span className="text-gray-900">{formatAmount(toCurrency(h.value, netWorth!.currency), currency, { whole: true })}</span>
+                            {h.invested !== undefined && (
+                              <GainText gain={toCurrency(h.value - h.invested, netWorth!.currency)} percent={h.invested > 0 ? (h.value - h.invested) / h.invested * 100 : null} currency={currency} />
+                            )}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
                   )}
-                </span>
-              </li>
-            ))}
+                </li>
+              );
+            })}
           </ul>
         )}
         {Object.entries(netWorth?.manual || {}).length > 0 && (
