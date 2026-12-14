@@ -3,11 +3,17 @@
  * The user owns the sheet layout (e.g. an INDmoney export), so the code picks columns by header name.
  */
 
-import type { Holding, NetWorthSettings } from '../types';
+import type { Holding, NetWorthSettings, SheetSource } from '../types';
 
 /** Header row: the first row with at least two non-empty text cells */
 export const findHeaderRow = (values: unknown[][]): number =>
   values.findIndex(row => row.filter(c => typeof c === 'string' && c.trim() && Number.isNaN(Number(c))).length >= 2);
+
+/** Header names of the tab, without blanks and repeats (a tab can have several "-" columns) */
+export const headerNames = (values: unknown[][]): string[] => {
+  const index = findHeaderRow(values);
+  return index < 0 ? [] : [...new Set(values[index].map(c => String(c ?? '').trim()).filter(Boolean))];
+};
 
 const pick = (headers: string[], patterns: RegExp[]) => {
   for (const pattern of patterns) {
@@ -18,7 +24,8 @@ const pick = (headers: string[], patterns: RegExp[]) => {
   return undefined;
 };
 
-export type SheetColumns = Pick<NetWorthSettings, 'nameColumn' | 'valueColumn' | 'groupColumn' | 'investedColumn' | 'memberColumn' | 'xirrColumn'>;
+export type SheetColumns = Omit<SheetSource, 'sheet' | 'rows'>;
+const COLUMN_KEYS = ['nameColumn', 'valueColumn', 'groupColumn', 'investedColumn', 'gainColumn', 'memberColumn', 'xirrColumn', 'noteColumn'] as const;
 
 /** Best guess of the sheet columns */
 export const guessColumns = (headers: string[]): SheetColumns => ({
@@ -27,9 +34,31 @@ export const guessColumns = (headers: string[]): SheetColumns => ({
   // Asset type (Mutual Fund, EPF, US Stock) before asset class (Indian Equity): the type names are more specific
   groupColumn: pick(headers, [/asset\s*type/, /asset\s*class/, /^(type|category|class)$/, /category|type|class|segment|product/]),
   investedColumn: pick(headers, [/invested\s*(amount|value)/, /^invested$/, /cost\s*(value|basis)?$/, /(buy|purchase)\s*value/]),
+  gainColumn: pick(headers, [/^(total\s*)?(pnl|p&l|gain|profit)$/, /^(interest\s*total|total\s*interest)$/]),
   memberColumn: pick(headers, [/^(member|owner|holder)(\s*name)?$/]),
   xirrColumn: pick(headers, [/^xirr$/, /xirr/]),
+  noteColumn: undefined,
 });
+
+/** The tabs to read. Settings from older versions have one tab in `sheet` and the column fields. */
+export const sheetSources = (netWorth: NetWorthSettings | null): SheetSource[] => {
+  if (netWorth?.sources) return netWorth.sources;
+  if (!netWorth?.sheet) return [];
+  const legacy: SheetSource = { sheet: netWorth.sheet };
+  for (const key of COLUMN_KEYS) if (key in netWorth) legacy[key] = netWorth[key as keyof NetWorthSettings] as string | undefined;
+  return [legacy];
+};
+
+/** Settings with `sources` and without the single-tab fields of older versions */
+export const withSources = (netWorth: NetWorthSettings, sources: SheetSource[]): NetWorthSettings => {
+  const next: Record<string, unknown> = { ...netWorth, sources };
+  for (const key of ['sheet', ...COLUMN_KEYS]) delete next[key];
+  return next as unknown as NetWorthSettings;
+};
+
+/** A tab gives rows when it has a value column, or both an invested and a gain column */
+export const sourceComplete = (source: SheetColumns): boolean =>
+  Boolean(source.valueColumn || (source.investedColumn && source.gainColumn));
 
 const round = (n: number) => Math.round(n * 100) / 100;
 
@@ -42,30 +71,33 @@ const toNumber = (cell: unknown): number => {
 };
 
 /**
- * Rows under the header with a name and a numeric value. Drops rows named like a total,
- * so a "Total" line in the sheet does not count twice.
+ * Rows under the header with a numeric value, at most `source.rows` of them.
+ * Value = value column, else invested + gain. Invested = invested column, else value − gain.
+ * With a name column, rows without a name or named like a total are dropped, so a "Total" line does not count twice.
+ * Without a name column, each row takes the tab name (e.g. a tab whose only row is its total).
  */
-export const parseHoldings = (values: unknown[][], settings: SheetColumns): Holding[] => {
+export const parseHoldings = (values: unknown[][], source: SheetSource): Holding[] => {
   const headerIndex = findHeaderRow(values);
-  if (headerIndex < 0 || !settings.nameColumn || !settings.valueColumn) return [];
+  if (headerIndex < 0 || !sourceComplete(source)) return [];
   const headers = values[headerIndex].map(c => String(c ?? '').trim());
-  const nameCol = headers.indexOf(settings.nameColumn);
-  const valueCol = headers.indexOf(settings.valueColumn);
   const column = (name?: string) => (name ? headers.indexOf(name) : -1);
-  const groupCol = column(settings.groupColumn);
-  const investedCol = column(settings.investedColumn);
-  const memberCol = column(settings.memberColumn);
-  const xirrCol = column(settings.xirrColumn);
-  if (nameCol < 0 || valueCol < 0) return [];
+  const [nameCol, valueCol, groupCol, investedCol, gainCol, memberCol, xirrCol, noteCol] = COLUMN_KEYS.map(key => column(source[key]));
+  if ((source.nameColumn && nameCol < 0) || (source.valueColumn && valueCol < 0)) return [];
+  const number = (row: unknown[], col: number) => (col >= 0 ? toNumber(row[col]) : NaN);
+  const text = (row: unknown[], col: number) => (col >= 0 ? String(row[col] ?? '').trim() : '');
+  const rows = values.slice(headerIndex + 1);
   const holdings: Holding[] = [];
-  for (const row of values.slice(headerIndex + 1)) {
-    const name = String(row[nameCol] ?? '').trim();
-    const value = toNumber(row[valueCol]);
-    if (!name || !Number.isFinite(value) || /^(grand\s*)?total\b/i.test(name)) continue;
-    const group = groupCol >= 0 ? String(row[groupCol] ?? '').trim() : '';
-    const member = memberCol >= 0 ? String(row[memberCol] ?? '').trim() : '';
-    const invested = investedCol >= 0 ? toNumber(row[investedCol]) : NaN;
-    const xirr = xirrCol >= 0 ? toNumber(row[xirrCol]) : NaN;
+  for (const row of source.rows ? rows.slice(0, source.rows) : rows) {
+    const name = nameCol >= 0 ? text(row, nameCol) : source.sheet;
+    const gain = number(row, gainCol);
+    const invested = investedCol >= 0 ? number(row, investedCol) : number(row, valueCol) - gain;
+    const value = valueCol >= 0 ? number(row, valueCol) : invested + gain;
+    if (!name || !Number.isFinite(value) || (nameCol >= 0 && /^(grand\s*)?total\b/i.test(name))) continue;
+    const group = groupCol >= 0 ? text(row, groupCol) : source.sheet;
+    const member = text(row, memberCol);
+    const xirr = number(row, xirrCol);
+    const noteCell = noteCol >= 0 ? row[noteCol] : '';
+    const note = typeof noteCell === 'number' ? String(round(noteCell)) : String(noteCell ?? '').trim();
     holdings.push({
       name: name.slice(0, 200),
       value: round(value),
@@ -73,9 +105,34 @@ export const parseHoldings = (values: unknown[][], settings: SheetColumns): Hold
       ...(member ? { member: member.slice(0, 100) } : {}),
       ...(Number.isFinite(invested) ? { invested: round(invested) } : {}),
       ...(Number.isFinite(xirr) ? { xirr: round(xirr) } : {}),
+      ...(note ? { note: `${source.noteColumn}: ${note}`.slice(0, 120) } : {}),
     });
   }
-  return holdings.slice(0, 500);
+  return holdings.slice(0, MAX_HOLDINGS);
+};
+
+/** Firebase rules accept holdings 0-499 */
+export const MAX_HOLDINGS = 500;
+/** Firebase rules accept sources 0-9 */
+export const MAX_SOURCES = 10;
+
+/**
+ * Reads every tab and joins the rows. A tab that fails or gives no rows fails the whole read,
+ * so a refresh never saves a part of the net worth.
+ * @throws Error that names the tab
+ */
+export const readSources = async (exportUrl: string, token: string, sources: SheetSource[]): Promise<Holding[]> => {
+  const all = await Promise.all(sources.map(async source => {
+    try {
+      const body = await callScript(exportUrl, token, { action: 'read', sheet: source.sheet });
+      const holdings = parseHoldings(body.values as unknown[][], source);
+      if (holdings.length === 0) throw new Error('No rows found. The layout may have changed; open setup and pick the columns again.');
+      return holdings;
+    } catch (error) {
+      throw new Error(`Tab "${source.sheet}": ${(error as Error).message}`);
+    }
+  }));
+  return all.flat().slice(0, MAX_HOLDINGS);
 };
 
 /**

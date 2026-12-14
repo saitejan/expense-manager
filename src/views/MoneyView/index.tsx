@@ -5,12 +5,12 @@
 
 import React, { useMemo, useState } from 'react';
 import { TrendingUp, RefreshCw, Landmark, CreditCard, CalendarPlus, Users, Plus, Trash2, Settings2, X, ChevronRight, ChevronDown, UserRound, PieChart } from 'lucide-react';
-import type { Account, Budgets, Expense, ExchangeRates, ManualAsset, NetWorthSettings, RecurringRule } from '../../types';
+import type { Account, Budgets, Expense, ExchangeRates, ManualAsset, NetWorthSettings, RecurringRule, SheetSource } from '../../types';
 import type { Household } from '../../hooks/useHousehold';
 import { formatAmount, showModal } from '../../utils';
 import { convertAmount } from '../../services/exchangeRate';
 import { accountBalance, accountLedger, cardCycle, billsForMonth, todayStr, safeToSpend, personBalances } from '../../utils/money';
-import { callScript, findHeaderRow, guessColumns, parseHoldings, groupHoldings, holdingGain, weightedXirr, type SheetColumns } from '../../utils/netWorth';
+import { callScript, findHeaderRow, headerNames, guessColumns, parseHoldings, readSources, sheetSources, withSources, groupHoldings, holdingGain, weightedXirr, MAX_HOLDINGS, MAX_SOURCES, type SheetColumns } from '../../utils/netWorth';
 import { buildIcs } from '../../utils/calendar';
 import { saveFile } from '../../utils/files';
 import { toMonthKey } from '../../utils/recurring';
@@ -149,7 +149,7 @@ const Sparkline: React.FC<{ values: number[] }> = ({ values }) => {
   );
 };
 
-/** Connect a Google Sheet tab through the Apps Script and pick its columns */
+/** Connect Google Sheet tabs through the Apps Script and pick the columns of each */
 const SheetSetup: React.FC<{
   exportUrl: string;
   token: string;
@@ -158,13 +158,10 @@ const SheetSetup: React.FC<{
   onSave: (settings: NetWorthSettings) => Promise<void>;
   onCancel: () => void;
 }> = ({ exportUrl, token, netWorth, currency, onSave, onCancel }) => {
-  const [sheets, setSheets] = useState<string[]>(netWorth?.sheet ? [netWorth.sheet] : []);
-  const [sheet, setSheet] = useState(netWorth?.sheet || '');
-  const [values, setValues] = useState<unknown[][] | null>(null);
-  const [columns, setColumns] = useState<SheetColumns>({
-    nameColumn: netWorth?.nameColumn, valueColumn: netWorth?.valueColumn, groupColumn: netWorth?.groupColumn,
-    investedColumn: netWorth?.investedColumn, memberColumn: netWorth?.memberColumn, xirrColumn: netWorth?.xirrColumn,
-  });
+  const [sources, setSources] = useState<SheetSource[]>(() => sheetSources(netWorth));
+  const [tabs, setTabs] = useState<string[]>(() => sources.map(s => s.sheet));
+  /** Cells of each loaded tab */
+  const [values, setValues] = useState<Record<string, unknown[][]>>({});
   const [sheetCurrency, setSheetCurrency] = useState(netWorth?.currency || currency);
   const [busy, setBusy] = useState(false);
 
@@ -179,49 +176,59 @@ const SheetSetup: React.FC<{
     }
   };
 
-  const loadTabs = () => run(async () => {
-    const body = await callScript(exportUrl, token, { action: 'sheets' });
-    setSheets(body.sheets as string[]);
-    if (!sheet) setSheet((body.sheets as string[])[0] || '');
-  });
-
-  const loadSheet = () => run(async () => {
+  const readTab = async (sheet: string) => {
     const body = await callScript(exportUrl, token, { action: 'read', sheet });
     const rows = body.values as unknown[][];
-    const headerIndex = findHeaderRow(rows);
-    if (headerIndex < 0) throw new Error('No header row found in that tab.');
-    setValues(rows);
-    const found = rows[headerIndex].map(c => String(c ?? '').trim());
-    // Keep the saved choice while those columns still exist; otherwise guess from the header names
-    setColumns(prev => (prev.nameColumn && prev.valueColumn && found.includes(prev.nameColumn) && found.includes(prev.valueColumn) ? prev : guessColumns(found)));
+    if (findHeaderRow(rows) < 0) throw new Error(`No header row found in "${sheet}".`);
+    return rows;
+  };
+
+  /** Loads the tab list and the cells of the ticked tabs */
+  const loadTabs = () => run(async () => {
+    const body = await callScript(exportUrl, token, { action: 'sheets' });
+    setTabs(body.sheets as string[]);
+    const loaded = await Promise.all(sources.filter(s => !values[s.sheet]).map(async s => [s.sheet, await readTab(s.sheet)] as const));
+    setValues(prev => ({ ...prev, ...Object.fromEntries(loaded) }));
   });
 
-  const headers = values ? values[findHeaderRow(values)].map(c => String(c ?? '').trim()).filter(Boolean) : [];
-  const preview = values ? parseHoldings(values, columns) : [];
+  const toggle = (sheet: string) => {
+    if (sources.some(s => s.sheet === sheet)) {
+      setSources(prev => prev.filter(s => s.sheet !== sheet));
+      return;
+    }
+    if (sources.length >= MAX_SOURCES) {
+      showModal('Google Sheet', `Pick at most ${MAX_SOURCES} tabs.`);
+      return;
+    }
+    run(async () => {
+      const rows = values[sheet] || await readTab(sheet);
+      setValues(prev => ({ ...prev, [sheet]: rows }));
+      setSources(prev => [...prev, { sheet, ...guessColumns(headerNames(rows)) }]);
+    });
+  };
+
+  const update = (sheet: string, change: Partial<SheetSource>) =>
+    setSources(prev => prev.map(s => (s.sheet === sheet ? { ...s, ...change } : s)));
+
+  const previews = sources.map(s => (values[s.sheet] ? parseHoldings(values[s.sheet], s) : null));
 
   const save = () => run(async () => {
-    if (!values || preview.length === 0) throw new Error('Pick a name and a value column that give at least one row.');
+    if (sources.length === 0) throw new Error('Tick at least one tab.');
+    const missing = sources[previews.findIndex(p => !p?.length)];
+    if (missing) throw new Error(`Tab "${missing.sheet}" gives no rows. Load it, then pick a value column, or an invested and a gain column.`);
     await onSave({
-      ...(netWorth || {}),
-      sheet,
-      currency: sheetCurrency,
-      ...(columns.nameColumn ? { nameColumn: columns.nameColumn } : {}),
-      ...(columns.valueColumn ? { valueColumn: columns.valueColumn } : {}),
-      groupColumn: columns.groupColumn,
-      investedColumn: columns.investedColumn,
-      memberColumn: columns.memberColumn,
-      xirrColumn: columns.xirrColumn,
-      holdings: preview,
+      ...withSources({ ...(netWorth || {}), currency: sheetCurrency }, sources),
+      holdings: previews.flatMap(p => p!).slice(0, MAX_HOLDINGS),
       fetchedAt: Date.now(),
     });
   });
 
-  const select = (label: string, key: keyof typeof columns, optional = false) => (
+  const select = (source: SheetSource, label: string, key: keyof SheetColumns, optional = true) => (
     <label className="text-xs text-gray-600">
       {label}
-      <select value={columns[key] || ''} onChange={(e) => setColumns(prev => ({ ...prev, [key]: e.target.value || undefined }))} className={`${inputClass} mt-1`}>
+      <select value={source[key] || ''} onChange={(e) => update(source.sheet, { [key]: e.target.value || undefined })} className={`${inputClass} mt-1`}>
         {optional && <option value="">None</option>}
-        {headers.map(h => <option key={h} value={h}>{h}</option>)}
+        {headerNames(values[source.sheet]).map(h => <option key={h} value={h}>{h}</option>)}
       </select>
     </label>
   );
@@ -233,43 +240,62 @@ const SheetSetup: React.FC<{
   return (
     <div className="space-y-3 text-sm">
       <p className="text-xs text-gray-500">
-        Reads a tab of the spreadsheet your export script is bound to (e.g. the INDmoney export).
+        Reads tabs of the spreadsheet your export script is bound to (e.g. the INDmoney export).
         The script uses the token from Settings.
       </p>
       <button onClick={loadTabs} disabled={busy} className="px-3 py-1.5 text-sm font-semibold text-indigo-700 bg-indigo-50 rounded-lg disabled:opacity-50">Load tabs</button>
-      {sheets.length > 0 && (
-        <div className="flex gap-2">
-          <select value={sheet} onChange={(e) => { setSheet(e.target.value); setValues(null); }} className={inputClass} aria-label="Sheet tab">
-            {sheets.map(s => <option key={s} value={s}>{s}</option>)}
-          </select>
-          <button onClick={loadSheet} disabled={busy || !sheet} className="px-3 text-sm font-semibold text-indigo-700 bg-indigo-50 rounded-lg disabled:opacity-50">Load</button>
-        </div>
-      )}
-      {values && (
-        <>
-          <div className="grid grid-cols-2 gap-2">
-            {select('Name column', 'nameColumn')}
-            {select('Value column', 'valueColumn')}
-            {select('Group column', 'groupColumn', true)}
-            {select('Invested column (for gains)', 'investedColumn', true)}
-            {select('Member column (family)', 'memberColumn', true)}
-            {select('XIRR column', 'xirrColumn', true)}
-            <label className="text-xs text-gray-600">
-              Values are in
-              <select value={sheetCurrency} onChange={(e) => setSheetCurrency(e.target.value)} className={`${inputClass} mt-1`}>
-                {POPULAR_CURRENCIES.map(c => <option key={c.code} value={c.code}>{c.code}</option>)}
-              </select>
+      {tabs.length > 0 && (
+        <fieldset className="flex flex-wrap gap-x-4 gap-y-1">
+          <legend className="sr-only">Tabs to read</legend>
+          {tabs.map(t => (
+            <label key={t} className="flex items-center gap-1.5 text-sm text-gray-700">
+              <input type="checkbox" checked={sources.some(s => s.sheet === t)} onChange={() => toggle(t)} disabled={busy} />
+              {t}
             </label>
-          </div>
-          <p className="text-xs text-gray-600">
-            {preview.length} rows · total {formatAmount(preview.reduce((s, h) => s + h.value, 0), sheetCurrency)}
-            {preview[0] && ` · e.g. ${preview[0].name}: ${formatAmount(preview[0].value, sheetCurrency)}`}
-          </p>
-        </>
+          ))}
+        </fieldset>
+      )}
+      {sources.map((source, i) => (
+        <div key={source.sheet} className="p-3 space-y-2 border border-gray-100 rounded-lg">
+          <p className="text-xs font-semibold text-gray-800">{source.sheet}</p>
+          {values[source.sheet] ? (
+            <>
+              <div className="grid grid-cols-2 gap-2">
+                {select(source, 'Name column (none = tab name)', 'nameColumn')}
+                {select(source, 'Value column', 'valueColumn')}
+                {select(source, 'Group column (none = tab name)', 'groupColumn')}
+                {select(source, 'Invested column', 'investedColumn')}
+                {select(source, 'Gain column (value = invested + gain)', 'gainColumn')}
+                {select(source, 'Member column (family)', 'memberColumn')}
+                {select(source, 'XIRR column', 'xirrColumn')}
+                {select(source, 'Note column (small line)', 'noteColumn')}
+                <label className="text-xs text-gray-600">
+                  Rows to read (blank = all)
+                  <input type="number" inputMode="numeric" min="1" value={source.rows ?? ''} className={`${inputClass} mt-1`}
+                    onChange={(e) => update(source.sheet, { rows: parseInt(e.target.value, 10) > 0 ? parseInt(e.target.value, 10) : undefined })} />
+                </label>
+              </div>
+              <p className="text-xs text-gray-600">
+                {previews[i]!.length} rows · total {formatAmount(previews[i]!.reduce((s, h) => s + h.value, 0), sheetCurrency)}
+                {previews[i]![0] && ` · e.g. ${previews[i]![0].name}: ${formatAmount(previews[i]![0].value, sheetCurrency)}`}
+              </p>
+            </>
+          ) : (
+            <p className="text-xs text-gray-500">Tap Load tabs to read this tab.</p>
+          )}
+        </div>
+      ))}
+      {sources.length > 0 && (
+        <label className="block text-xs text-gray-600">
+          Values in all tabs are in
+          <select value={sheetCurrency} onChange={(e) => setSheetCurrency(e.target.value)} className={`${inputClass} mt-1`}>
+            {POPULAR_CURRENCIES.map(c => <option key={c.code} value={c.code}>{c.code}</option>)}
+          </select>
+        </label>
       )}
       <div className="flex gap-2">
         <button onClick={onCancel} className="flex-1 py-2 text-sm font-medium text-gray-700 bg-gray-100 rounded-lg">Cancel</button>
-        <button onClick={save} disabled={busy || !values} className="flex-[2] py-2 text-sm font-semibold text-white bg-indigo-600 rounded-lg disabled:opacity-50">Save</button>
+        <button onClick={save} disabled={busy || sources.length === 0} className="flex-[2] py-2 text-sm font-semibold text-white bg-indigo-600 rounded-lg disabled:opacity-50">Save</button>
       </div>
     </div>
   );
@@ -374,14 +400,13 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
     await updateNetWorth({ ...next, history: { ...(next.history || {}), [toMonthKey(new Date())]: Math.round(totalInSheetCurrency) } });
   };
 
+  const sources = sheetSources(netWorth);
   const refresh = async () => {
-    if (!netWorth?.sheet) return;
+    if (!netWorth || sources.length === 0) return;
     setRefreshing(true);
     try {
-      const body = await callScript(exportUrl, scriptToken, { action: 'read', sheet: netWorth.sheet });
-      const holdings = parseHoldings(body.values as unknown[][], netWorth);
-      if (holdings.length === 0) throw new Error('No rows found. The sheet layout may have changed; open setup and pick the columns again.');
-      await saveNetWorth({ ...netWorth, holdings, fetchedAt: Date.now() });
+      const holdings = await readSources(exportUrl, scriptToken, sources);
+      await saveNetWorth({ ...withSources(netWorth, sources), holdings, fetchedAt: Date.now() });
     } catch (error) {
       showModal('Net Worth', `Could not refresh: ${(error as Error).message}`);
     } finally {
@@ -454,7 +479,7 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
         <div className="flex items-center justify-between text-sm">
           <span className="opacity-90 flex items-center gap-1"><TrendingUp className="w-4 h-4" /> Net worth</span>
           <div className="flex items-center gap-3">
-            {isAuthenticated && netWorth?.sheet && (
+            {isAuthenticated && sources.length > 0 && (
               <button onClick={refresh} disabled={refreshing || !isOnline} aria-label="Refresh from Google Sheet" className="disabled:opacity-50">
                 <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
               </button>
@@ -550,6 +575,7 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
                           <span className="min-w-0 text-gray-600">
                             <span className="block truncate">{h.name}</span>
                             {!member && h.member && <span className="block text-gray-400 truncate">{h.member}</span>}
+                            {h.note && <span className="block text-gray-400 truncate">{h.note}</span>}
                           </span>
                           <span className="text-right shrink-0">
                             <span className="text-gray-900">{formatAmount(toCurrency(h.value, netWorth!.currency), currency, { whole: true })}</span>

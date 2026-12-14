@@ -293,6 +293,44 @@
                         "xirrColumn": {
                             ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 100"
                         },
+                        "sources": {
+                            "$i": {
+                                ".validate": "$i.matches(/^[0-9]$/) && newData.hasChildren(['sheet'])",
+                                "sheet": {
+                                    ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 100"
+                                },
+                                "nameColumn": {
+                                    ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 100"
+                                },
+                                "valueColumn": {
+                                    ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 100"
+                                },
+                                "groupColumn": {
+                                    ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 100"
+                                },
+                                "investedColumn": {
+                                    ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 100"
+                                },
+                                "gainColumn": {
+                                    ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 100"
+                                },
+                                "memberColumn": {
+                                    ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 100"
+                                },
+                                "xirrColumn": {
+                                    ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 100"
+                                },
+                                "noteColumn": {
+                                    ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 100"
+                                },
+                                "rows": {
+                                    ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 10000"
+                                },
+                                "$other": {
+                                    ".validate": false
+                                }
+                            }
+                        },
                         "currency": {
                             ".validate": "newData.isString() && newData.val().length == 3"
                         },
@@ -319,6 +357,9 @@
                                 },
                                 "xirr": {
                                     ".validate": "newData.isNumber()"
+                                },
+                                "note": {
+                                    ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 120"
                                 },
                                 "$other": {
                                     ".validate": false

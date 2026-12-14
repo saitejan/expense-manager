@@ -12,7 +12,7 @@ import { parseSearch, matchesSearch } from '../src/utils/search.ts';
 import { detectRecurring } from '../src/utils/subscriptions.ts';
 import { parseStatementCsv, parseStatementDate, cleanNarration } from '../src/utils/statement.ts';
 import { buildIcs, monthlyRule } from '../src/utils/calendar.ts';
-import { guessColumns, parseHoldings, groupHoldings, holdingGain, weightedXirr } from '../src/utils/netWorth.ts';
+import { guessColumns, parseHoldings, groupHoldings, holdingGain, weightedXirr, headerNames, sheetSources, withSources } from '../src/utils/netWorth.ts';
 import { defaultStatsMonth, monthSummary, spendCalendar } from '../src/utils/summary.ts';
 import { matchCategoryRule, applyCategoryRules, applyAccounts, applyTransferHints, ruleKeyFromDescription, ruleForTagFix, entriesToRetag, bulkEdit, matchesLast4 } from '../src/utils/transactions.ts';
 import { detectBank, isCardAlert, suggestAccounts, entriesForLast4, pickAccount, applyAlertBalances } from '../src/utils/accounts.ts';
@@ -273,8 +273,8 @@ const sheet = [
   ['', '', ''],
 ];
 const cols = guessColumns(sheet[1] as string[]);
-assert.deepEqual(cols, { nameColumn: 'Instrument Name', valueColumn: 'Current Value', groupColumn: 'Asset Class', investedColumn: undefined, memberColumn: undefined, xirrColumn: undefined });
-const holdings = parseHoldings(sheet, cols);
+assert.deepEqual(cols, { nameColumn: 'Instrument Name', valueColumn: 'Current Value', groupColumn: 'Asset Class', investedColumn: undefined, gainColumn: undefined, memberColumn: undefined, xirrColumn: undefined, noteColumn: undefined });
+const holdings = parseHoldings(sheet, { sheet: 'Holdings', ...cols });
 assert.deepEqual(holdings.map(h => [h.name, h.group, h.value]), [['Parag Parikh Flexi Cap', 'Mutual Funds', 250000.5], ['HDFC Bank', 'Stocks', 120000], ['Loan', 'Liabilities', -50000]]);
 assert.deepEqual(groupHoldings(holdings)[0], ['Mutual Funds', 250000.5]);
 // INDmoney "indmoney" tab layout
@@ -283,8 +283,8 @@ const ind = [
   ['Nippon India Small Cap Fund - Direct Plan - Growth Plan', 'Mutual Fund', '', '273,042.43', '422,059.64', 149017.21, 54.58, 20.21, 2051.569, 205.73, '', '2018-12-05', 'Member', 1, 'Indian Equity', 'INF204K01K15', 3598],
 ];
 const indCols = guessColumns(ind[0] as string[]);
-assert.deepEqual(indCols, { nameColumn: 'investment', valueColumn: 'market_value', groupColumn: 'asset_type', investedColumn: 'invested_amount', memberColumn: 'member', xirrColumn: 'xirr' });
-const indHoldings = parseHoldings([...ind, ['Car', 'Vehicles', '', '', 500000, '', '', '', '', '', '', '', 'Spouse', 2, '', '', '']], indCols);
+assert.deepEqual(indCols, { nameColumn: 'investment', valueColumn: 'market_value', groupColumn: 'asset_type', investedColumn: 'invested_amount', gainColumn: 'total_pnl', memberColumn: 'member', xirrColumn: 'xirr', noteColumn: undefined });
+const indHoldings = parseHoldings([...ind, ['Car', 'Vehicles', '', '', 500000, '', '', '', '', '', '', '', 'Spouse', 2, '', '', '']], { sheet: 'indmoney', ...indCols });
 assert.deepEqual(indHoldings.map(h => [h.group, h.value, h.invested, h.member]), [['Mutual Fund', 422059.64, 273042.43, 'Member'], ['Vehicles', 500000, undefined, 'Spouse']]);
 // The vehicle has no invested amount, so only the fund counts toward the gain
 assert.deepEqual(holdingGain(indHoldings), { invested: 273042.43, gain: 422059.64 - 273042.43 });
@@ -293,6 +293,24 @@ assert.deepEqual(indHoldings.map(h => h.xirr), [20.21, undefined]);
 // XIRR weighted by value: (10 × 100 + 20 × 300) / 400 = 17.5. No XIRR or no value: left out.
 assert.equal(weightedXirr([{ name: 'A', value: 100, xirr: 10 }, { name: 'B', value: 300, xirr: 20 }, { name: 'C', value: 500 }, { name: 'D', value: 0, xirr: 99 }]), 17.5);
 assert.equal(weightedXirr([{ name: 'C', value: 500 }]), null);
+// Money lent tab: only the Total row, no name column. Invested = total, gain = interest, value = both.
+const lentSheet = [
+  ['sno', 'total', '-', '-', '-', '-', '-', 'interest_total', 'interest_per_day'],
+  ['Total', '5,00,000', '-', '-', '', '', '', 42000, 123.456],
+  [1, 200000, 'A', '-', '', '', '', 20000, 60],
+];
+assert.deepEqual(headerNames(lentSheet), ['sno', 'total', '-', 'interest_total', 'interest_per_day']); // repeats dropped
+const lentSource = { sheet: 'Interest amounts', investedColumn: 'total', gainColumn: 'interest_total', noteColumn: 'interest_per_day', rows: 1 };
+assert.deepEqual(parseHoldings(lentSheet, lentSource), [{ name: 'Interest amounts', value: 542000, group: 'Interest amounts', invested: 500000, note: 'interest_per_day: 123.46' }]);
+assert.equal(parseHoldings(lentSheet, { ...lentSource, rows: undefined }).length, 2); // blank rows = all
+assert.equal(parseHoldings(lentSheet, { ...lentSource, nameColumn: 'sno', rows: undefined }).length, 1); // a name column drops the Total row
+assert.deepEqual(parseHoldings(lentSheet, { sheet: 'x', valueColumn: 'total', gainColumn: 'interest_total', rows: 1 })[0].invested, 458000); // invested = value − gain
+assert.deepEqual(parseHoldings(lentSheet, { sheet: 'x', investedColumn: 'total' }), []); // no value and no gain: no rows
+// Settings from the single-tab version become one source; saving drops the old fields
+const legacy = { sheet: 'indmoney', nameColumn: 'investment', valueColumn: 'market_value', currency: 'INR' };
+assert.deepEqual(sheetSources(legacy), [{ sheet: 'indmoney', nameColumn: 'investment', valueColumn: 'market_value' }]);
+assert.deepEqual(withSources(legacy, sheetSources(legacy)), { currency: 'INR', sources: [{ sheet: 'indmoney', nameColumn: 'investment', valueColumn: 'market_value' }] });
+assert.deepEqual(sheetSources(null), []);
 
 // Rules and account matching on import
 const rules = [{ match: 'zerodha', tag: 'Investment' }, { match: 'cred', tag: 'Bills', type: 'transfer' as const, description: 'Card bill' }];

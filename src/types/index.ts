@@ -156,6 +156,25 @@ export interface Holding {
   member?: string;
   /** XIRR in percent, as the sheet gives it */
   xirr?: number;
+  /** Short extra line from the tab's note column, e.g. "interest_per_day: 120" */
+  note?: string;
+}
+
+/** One sheet tab and its column choices. Any two of value, invested and gain give the third. */
+export interface SheetSource {
+  sheet: string;
+  /** No name column: each row takes the tab name, and rows named "Total" are kept */
+  nameColumn?: string;
+  valueColumn?: string;
+  /** No group column: the tab name is the group */
+  groupColumn?: string;
+  investedColumn?: string;
+  gainColumn?: string;
+  memberColumn?: string;
+  xirrColumn?: string;
+  noteColumn?: string;
+  /** Data rows to read under the header. Absent = all rows. */
+  rows?: number;
 }
 
 export interface ManualAsset {
@@ -169,6 +188,8 @@ export interface ManualAsset {
 export interface NetWorthSettings {
   /** Old place of the script token. The app moves it to preferences.scriptToken. */
   token?: string;
+  /** Tabs to read. Older versions kept one tab in `sheet` and the column fields below (see sheetSources). */
+  sources?: SheetSource[];
   sheet?: string;
   nameColumn?: string;
   valueColumn?: string;
@@ -176,7 +197,7 @@ export interface NetWorthSettings {
   investedColumn?: string;
   memberColumn?: string;
   xirrColumn?: string;
-  /** Currency of the sheet's values */
+  /** Currency of the sheet's values (all tabs) */
   currency: string;
   holdings?: Holding[];
   fetchedAt?: number;
