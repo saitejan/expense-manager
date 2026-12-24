@@ -7,6 +7,7 @@ import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChang
 import { setGmailToken, clearGmailToken } from '../gmail/gmailService';
 import type { FirebaseApp } from 'firebase/app';
 import { showModal } from '../../utils';
+import { errorMessage } from '../../utils/errors';
 
 /**
  * Gets Firebase Auth instance from app
@@ -47,9 +48,9 @@ export const signInWithGoogle = async (
     if (token) {
       setGmailToken(token);
     }
-  } catch (error: any) {
+  } catch (error) {
     console.error("Google Sign-In Failed:", error);
-    showModal("Sign-In Failed", `Could not sign in with Google. Details: ${error.message || 'Unknown error'}`);
+    showModal("Sign-In Failed", `Could not sign in with Google. Details: ${errorMessage(error)}`);
   } finally {
     setLoading(false);
   }
@@ -69,7 +70,7 @@ export const handleSignOut = async (
     await signOut(auth);
     clearGmailToken();
     clearData();
-  } catch (error: any) {
+  } catch (error) {
     console.error("Sign-Out Failed:", error);
   }
 };

@@ -5,6 +5,7 @@
 import { useState, useEffect } from 'react';
 import type { ExchangeRates } from '../types';
 import { getExchangeRates } from '../services/exchangeRate';
+import { errorMessage } from '../utils/errors';
 
 interface UseExchangeRateReturn {
     rates: ExchangeRates | null;
@@ -28,8 +29,8 @@ export const useExchangeRate = (purpose: 'creation' | 'stats' = 'stats'): UseExc
             setError(null);
             const fetchedRates = await getExchangeRates(purpose);
             setRates(fetchedRates);
-        } catch (err: any) {
-            setError(err.message || 'Failed to fetch exchange rates');
+        } catch (err) {
+            setError(errorMessage(err, 'Failed to fetch exchange rates'));
             console.error('Error fetching exchange rates:', err);
         } finally {
             setLoading(false);
@@ -37,6 +38,7 @@ export const useExchangeRate = (purpose: 'creation' | 'stats' = 'stats'): UseExc
     };
 
     useEffect(() => {
+        // eslint-disable-next-line react-hooks/set-state-in-effect -- shows the loading state while the rates load
         loadRates();
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [purpose]);

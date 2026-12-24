@@ -9,6 +9,7 @@ import { EXPORT_URL_KEY, CURRENCY_KEY, DEFAULT_CURRENCY, CURRENCY_CODE_LENGTH, T
 import { updateUserPreferences, subscribeToUserPreferences, saveScriptToken } from '../services/firebase/database';
 import { clearAppStorage } from '../services/localStorage';
 import { SCRIPT_URL_PATTERN } from '../utils/netWorth';
+import type { User } from 'firebase/auth';
 import type { Account, Budgets, CategoryRule, MerchantAlias, NetWorthSettings, Trip, UserPreferences } from '../types';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
@@ -41,7 +42,7 @@ interface UseSettingsReturn {
   resetSettings: () => void;
   updateCurrency: (newCurrency: string) => void;
   updateStatsCurrency: (newCurrency: string) => void;
-  updateGmailSyncSettings: (settings: any) => void;
+  updateGmailSyncSettings: (settings: UserPreferences['gmailSync']) => void;
   updateBudgets: (budgets: Budgets | null) => void;
   updateTrips: (trips: Record<string, Trip>) => void;
   updateTheme: (theme: ThemePreference) => void;
@@ -65,7 +66,7 @@ declare global {
 }
 
 interface UseSettingsProps {
-  user: any | null;
+  user: User | null;
   db: Database | null;
   isAuthenticated: boolean;
 }
@@ -215,7 +216,7 @@ export const useSettings = ({ user, db, isAuthenticated }: UseSettingsProps): Us
   );
 
   const updateGmailSyncSettings = useCallback(
-    async (settings: any) => {
+    async (settings: UserPreferences['gmailSync']) => {
       // Sync to Firebase if authenticated
       if (isAuthenticated && user && db) {
         try {

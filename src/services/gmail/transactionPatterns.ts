@@ -29,7 +29,7 @@ export const BANK_PATTERNS: TransactionPattern[] = [
         bodyPatterns: {
             amount: AMOUNT_PATTERNS.INR,
             transactionType: TRANSACTION_TYPE_PATTERNS.DEBIT,
-            merchant: /\b(?:at|to)\s+([A-Za-z0-9\s@\-\.]+?)(?:\s+(?:on|for|dated|at|date)\b|\s*[\.!,:]|$)/i,
+            merchant: /\b(?:at|to)\s+([A-Za-z0-9\s@.-]+?)(?:\s+(?:on|for|dated|at|date)\b|\s*[.!,:]|$)/i,
         },
         currencySymbol: 'INR',
     },
@@ -43,7 +43,7 @@ export const BANK_PATTERNS: TransactionPattern[] = [
         bodyPatterns: {
             amount: AMOUNT_PATTERNS.INR,
             transactionType: TRANSACTION_TYPE_PATTERNS.DEBIT,
-            merchant: /\b(?:at|to)\s+([A-Za-z0-9\s@\-\.]+?)(?:\s+(?:on|for|dated|at|date)\b|\s*[\.!,:]|$)/i,
+            merchant: /\b(?:at|to)\s+([A-Za-z0-9\s@.-]+?)(?:\s+(?:on|for|dated|at|date)\b|\s*[.!,:]|$)/i,
         },
         currencySymbol: 'INR',
     },
@@ -146,7 +146,7 @@ export const PAYMENT_APP_PATTERNS: TransactionPattern[] = [
         bodyPatterns: {
             amount: AMOUNT_PATTERNS.INR,
             transactionType: TRANSACTION_TYPE_PATTERNS.DEBIT,
-            merchant: /\b(?:at|to|payment of .* at)\s+([A-Za-z0-9\s&\.\-\_]+?)(?:\s+(?:on|for|dated|at|date)\b|\s*[\.!,:]|$)/i,
+            merchant: /\b(?:at|to|payment of .* at)\s+([A-Za-z0-9\s&._-]+?)(?:\s+(?:on|for|dated|at|date)\b|\s*[.!,:]|$)/i,
         },
         currencySymbol: 'INR',
         defaultTag: 'Food',
@@ -157,7 +157,7 @@ export const PAYMENT_APP_PATTERNS: TransactionPattern[] = [
         bodyPatterns: {
             amount: AMOUNT_PATTERNS.INR,
             transactionType: TRANSACTION_TYPE_PATTERNS.DEBIT,
-            merchant: /\b(?:at|to)\s+([A-Za-z0-9\s&]+?)(?:\s+(?:on|for|dated|at|date)\b|\s*[\.!,]|$)/i,
+            merchant: /\b(?:at|to)\s+([A-Za-z0-9\s&]+?)(?:\s+(?:on|for|dated|at|date)\b|\s*[.!,]|$)/i,
         },
         currencySymbol: 'INR',
         defaultTag: 'Food',
@@ -203,7 +203,7 @@ export const ALL_TRANSACTION_PATTERNS: TransactionPattern[] = [
         bodyPatterns: {
             amount: AMOUNT_PATTERNS.INR, // Default to INR for generic
             transactionType: TRANSACTION_TYPE_PATTERNS.DEBIT,
-            merchant: /\b(?:at|to|from|towards)\s+([A-Za-z0-9\s&]+?)(?:\s+(?:on|for|dated|at|date|ref|refno)\b|\s*[\.!,]|$)/i,
+            merchant: /\b(?:at|to|from|towards)\s+([A-Za-z0-9\s&]+?)(?:\s+(?:on|for|dated|at|date|ref|refno)\b|\s*[.!,]|$)/i,
         },
     },
 ];

@@ -15,7 +15,7 @@ import {
   ResponsiveContainer,
 } from 'recharts';
 import { formatAmount } from '../../utils';
-import { COLORS } from './ExpenseTrendChart';
+import { COLORS } from '../../constants/chartColors';
 import { TAG_COLORS, DEFAULT_TAG_COLOR } from '../../constants';
 
 interface CategoryItem {
@@ -33,7 +33,13 @@ interface CategoryBreakdownProps {
   selectedCategory: string | null;
 }
 
-const CategoryTooltip = ({ active, payload, currency }: any) => {
+interface CategoryTooltipProps {
+  active?: boolean;
+  payload?: { payload: CategoryItem }[];
+  currency: string;
+}
+
+const CategoryTooltip = ({ active, payload, currency }: CategoryTooltipProps) => {
   if (active && payload && payload.length) {
     const data = payload[0].payload;
     return (
@@ -56,7 +62,7 @@ export const CategoryBreakdown: React.FC<CategoryBreakdownProps> = ({
 }) => {
   if (categoryData.length === 0) return null;
 
-  const handlePieClick = (_: any, index: number) => {
+  const handlePieClick = (_: unknown, index: number) => {
     const tag = categoryData[index]?.name;
     if (!tag) return;
     onCategoryClick(selectedCategory === tag ? null : tag);
@@ -77,7 +83,7 @@ export const CategoryBreakdown: React.FC<CategoryBreakdownProps> = ({
                 cx="50%"
                 cy="50%"
                 labelLine={false}
-                label={({ name, percent }: any) => `${name} (${((percent || 0) * 100).toFixed(0)}%)`}
+                label={({ name, percent }: { name?: string; percent?: number }) => `${name} (${((percent || 0) * 100).toFixed(0)}%)`}
                 outerRadius={90}
                 dataKey="amount"
                 style={{ cursor: 'pointer' }}
@@ -124,7 +130,7 @@ export const CategoryBreakdown: React.FC<CategoryBreakdownProps> = ({
                 dataKey="amount"
                 radius={[0, 6, 6, 0]}
                 style={{ cursor: 'pointer' }}
-                onClick={(_data: any, index: number) => {
+                onClick={(_data: unknown, index: number) => {
                   const tag = categoryData[index]?.name;
                   if (tag) onCategoryClick(selectedCategory === tag ? null : tag);
                 }}

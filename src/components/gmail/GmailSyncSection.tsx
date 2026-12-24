@@ -213,7 +213,7 @@ export const GmailSyncSection: React.FC<GmailSyncSectionProps> = ({
                                         </label>
                                         <select
                                             value={autoSyncFrequency}
-                                            onChange={(e) => onUpdateFrequency(e.target.value as any)}
+                                            onChange={(e) => onUpdateFrequency(e.target.value as GmailSyncSectionProps['autoSyncFrequency'])}
                                             className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                                         >
                                             <option value="manual">Manual only</option>
@@ -247,7 +247,7 @@ export const GmailSyncSection: React.FC<GmailSyncSectionProps> = ({
                                         </label>
                                         <select
                                             value={transactionTypeFilter}
-                                            onChange={(e) => onUpdateTypeFilter(e.target.value as any)}
+                                            onChange={(e) => onUpdateTypeFilter(e.target.value as GmailSyncSectionProps['transactionTypeFilter'])}
                                             className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                                         >
                                             <option value="both">Both Debit & Credit</option>

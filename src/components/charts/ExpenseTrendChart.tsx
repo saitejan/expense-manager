@@ -20,6 +20,7 @@ import {
   Cell,
 } from 'recharts';
 import { formatAmount } from '../../utils';
+import { COLORS } from '../../constants/chartColors';
 
 export type ChartType = 'line' | 'bar' | 'pie';
 export type TimeView = 'daily' | 'monthly' | 'yearly';
@@ -36,23 +37,16 @@ interface ExpenseTrendChartProps {
   height?: number;
 }
 
-export const COLORS = [
-  '#6366f1', // Indigo
-  '#8b5cf6', // Purple
-  '#ec4899', // Pink
-  '#f59e0b', // Amber
-  '#10b981', // Green
-  '#3b82f6', // Blue
-  '#ef4444', // Red
-  '#14b8a6', // Teal
-  '#f97316', // Orange
-  '#06b6d4', // Cyan
-];
-
 /**
  * Custom tooltip for charts
  */
-const CustomTooltip = ({ active, payload, currency }: any) => {
+interface CustomTooltipProps {
+  active?: boolean;
+  payload?: { value: number; payload: ExpenseTrendChartProps['data'][number] }[];
+  currency: string;
+}
+
+const CustomTooltip = ({ active, payload, currency }: CustomTooltipProps) => {
   if (active && payload && payload.length) {
     return (
       <div className="bg-white p-3 border border-gray-200 rounded-lg shadow-lg">

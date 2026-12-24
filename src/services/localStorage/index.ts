@@ -19,7 +19,7 @@ export const loadExpensesFromLocalStorage = (
   try {
     const storedData = localStorage.getItem(LOCAL_STORAGE_KEY);
     if (storedData) {
-      const allExpenses: Expense[] = JSON.parse(storedData).map((e: any) => ({
+      const allExpenses: Expense[] = JSON.parse(storedData).map((e: Expense) => ({
         ...e,
         timestamp: new Date(e.timestamp),
         syncStatus: e.syncStatus || 'synced',

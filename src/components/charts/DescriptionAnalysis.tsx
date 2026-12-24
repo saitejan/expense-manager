@@ -15,7 +15,7 @@ import {
 } from 'recharts';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { formatAmount } from '../../utils';
-import { COLORS } from './ExpenseTrendChart';
+import { COLORS } from '../../constants/chartColors';
 import { matchDescriptionGroup, stripStopPrefix } from '../../constants/descriptionGroups';
 import type { Expense } from '../../types';
 
@@ -38,7 +38,13 @@ interface DescriptionGroup {
 
 type GroupMode = 'exact' | 'smart';
 
-const DescriptionTooltip = ({ active, payload, currency }: any) => {
+interface DescriptionTooltipProps {
+  active?: boolean;
+  payload?: { payload: DescriptionGroup }[];
+  currency: string;
+}
+
+const DescriptionTooltip = ({ active, payload, currency }: DescriptionTooltipProps) => {
   if (active && payload && payload.length) {
     const data = payload[0].payload;
     return (

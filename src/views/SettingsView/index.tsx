@@ -13,10 +13,13 @@ import { TripSettings } from '../../components/settings/TripSettings';
 import { AccountSettings } from '../../components/settings/AccountSettings';
 import { CategoryRuleSettings } from '../../components/settings/CategoryRuleSettings';
 import { HouseholdSettings } from '../../components/settings/HouseholdSettings';
+import type { User as AuthUser } from 'firebase/auth';
+import type { SyncStatus } from '../../hooks/useGmailSync';
 import type { Household } from '../../hooks/useHousehold';
 import type { RecurringSuggestion } from '../../utils/subscriptions';
 import type { AccountSuggestion } from '../../utils/accounts';
 import { showModal } from '../../utils';
+import { errorMessage } from '../../utils/errors';
 import { saveAllExpensesToLocalStorage } from '../../services/localStorage';
 import { DonationSection } from '../../components/common/DonationSection';
 import { DONATION_CONFIG } from '../../constants/donation';
@@ -24,7 +27,7 @@ import { GmailSyncSection } from '../../components/gmail/GmailSyncSection';
 import { SCRIPT_URL_PATTERN, MIN_SCRIPT_TOKEN } from '../../utils/netWorth';
 
 interface SettingsViewProps {
-  user: any;
+  user: AuthUser | null;
   isAuthenticated: boolean;
   handleSignOut: () => void;
   currency: string;
@@ -104,7 +107,7 @@ interface SettingsViewProps {
     isAuthenticated: boolean;
     isGmailConnected: boolean;
     userEmail: string | null | undefined;
-    syncStatus: any;
+    syncStatus: SyncStatus;
     syncError: string | null;
     lastSyncTimestamp: number | null;
     isEnabled: boolean;
@@ -382,7 +385,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               {!isOnline && (
                 <p className="text-xs mt-2 text-red-600">You must be online to trigger synchronization.</p>
               )}
-              {isOnline && isAuthenticated && (
+              {isOnline && user && (
                 <button
                   onClick={() => syncPendingExpensesToFirebase(pendingExpenses, user.uid)}
                   disabled={loading || !isOnline}
@@ -481,8 +484,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 Clicking 'Sync' will attempt to save these records to your cloud database.
               </p>
               <button
-                onClick={() => syncRestoredCsvToFirebase(restoredData, user.uid)}
-                disabled={loading}
+                onClick={() => user && syncRestoredCsvToFirebase(restoredData, user.uid)}
+                disabled={loading || !user}
                 className="mt-3 px-4 py-2 text-sm font-semibold text-white bg-green-600 rounded-lg shadow-md hover:bg-green-700 transition duration-150 disabled:opacity-50 w-full"
               >
                 Sync Loaded CSV Data to Cloud
@@ -521,9 +524,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         setRestoredData(null);
                         showModal('Import Complete', `${restoredData.length} records imported to local storage. They will sync to cloud when you sign in.`);
                         setView('list');
-                      } catch (error: any) {
+                      } catch (error) {
                         console.error("Error during local import:", error);
-                        showModal('Import Failed', `Failed to import records: ${error.message}`);
+                        showModal('Import Failed', `Failed to import records: ${errorMessage(error)}`);
                       } finally {
                         setLoading(false);
                       }

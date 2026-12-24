@@ -5,9 +5,11 @@
 
 import { useState, useMemo, useCallback, useRef } from 'react';
 import type { Database } from 'firebase/database';
-import type { Account, CategoryRule, Expense, FormState, FilterMode, AnnualTotal, ExchangeRates, Trip } from '../types';
+import type { User } from 'firebase/auth';
+import type { Account, CategoryRule, Expense, FormState, FilterMode, AnnualTotal, ExchangeRates, Trip, ViewType } from '../types';
 import { TAGS, PAGINATION_SIZE } from '../constants';
 import { timestampToDate } from '../utils';
+import { errorMessage } from '../utils/errors';
 import { parseQuickEntry } from '../utils/quickAdd';
 import { findTripIdForDate } from '../utils/trips';
 import { compressImage } from '../utils/image';
@@ -52,10 +54,10 @@ interface UseExpensesParams {
   currency: string;
   isOnline: boolean;
   isAuthenticated: boolean;
-  db: any;
-  user: any;
+  db: Database | null;
+  user: User | null;
   setLoading: React.Dispatch<React.SetStateAction<boolean>>;
-  setView: React.Dispatch<React.SetStateAction<any>>;
+  setView: React.Dispatch<React.SetStateAction<ViewType>>;
   saveAllExpensesToLocalStorage: (expenses: Expense[], pending: Expense[]) => void;
   addExpenseToFirebase: (db: Database, userId: string, expense: ExpenseInput, customId?: string, receipt?: string) => Promise<string>;
   updateExpenseInFirebase: (db: Database, userId: string, id: string, expense: ExpenseInput, receipt?: string | null) => Promise<void>;
@@ -499,10 +501,10 @@ export const useExpenses = ({
       let rates;
       try {
         rates = await getExchangeRates('creation');
-      } catch (rateError: any) {
+      } catch (rateError) {
         showModal(
           "Exchange Rate Error",
-          `Unable to fetch exchange rates: ${rateError.message}\n\nPlease check your internet connection and try again.`
+          `Unable to fetch exchange rates: ${errorMessage(rateError)}\n\nPlease check your internet connection and try again.`
         );
         setLoading(false);
         return;
@@ -578,10 +580,10 @@ export const useExpenses = ({
           const { id, syncStatus, ...expenseData } = newExpense;
           await addExpenseToFirebase(db, user.uid, expenseData, undefined, receiptDraft || undefined);
           handleFormClose();
-        } catch (firebaseError: any) {
+        } catch (firebaseError) {
           console.error("Firebase error:", firebaseError);
 
-          if (firebaseError.code === 'PERMISSION_DENIED') {
+          if ((firebaseError as { code?: string }).code === 'PERMISSION_DENIED') {
             setPendingExpenses(prev => {
               const newPending = [newExpense, ...prev];
               saveAllExpensesToLocalStorage(expenses, newPending);
@@ -611,9 +613,9 @@ export const useExpenses = ({
       if (pastedBalance && pastedBalance.accountId === accountId) {
         onAlertBalance?.({ accountId, balance: pastedBalance.balance, currency: formCurrency || currency, dateStr: date, timeStr: time });
       }
-    } catch (error: any) {
+    } catch (error) {
       console.error("Error adding/updating expense:", error);
-      showModal("Error", `Failed to save expense: ${error.message || error.code || 'Unknown error'}`);
+      showModal("Error", `Failed to save expense: ${errorMessage(error)}`);
     } finally {
       setLoading(false);
     }
@@ -748,11 +750,12 @@ export const useExpenses = ({
             setLoading(false);
             return;
           }
+          if (!db || !user) throw new Error('Sign in to delete a synced expense.');
           await deleteExpenseFromFirebase(db, user.uid, id);
           onDeleted?.();
-        } catch (error: any) {
+        } catch (error) {
           console.error("Error deleting expense:", error);
-          showModal("Delete Error", `Failed to delete expense: ${error.message}`);
+          showModal("Delete Error", `Failed to delete expense: ${errorMessage(error)}`);
         } finally {
           setLoading(false);
         }

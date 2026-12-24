@@ -5,7 +5,7 @@
 
 import { getDatabase, ref, push, onValue, get, set, off, update, type Database } from 'firebase/database';
 import type { FirebaseApp } from 'firebase/app';
-import type { AccountHint, Expense, Split, TransactionType, UserPreferences } from '../../types';
+import type { AccountHint, ExchangeRates, Expense, Split, TransactionType, UserPreferences } from '../../types';
 import { USER_EXPENSES_PATH, USER_PREFERENCES_PATH, USER_PATH, USER_RECEIPTS_PATH, USER_RECURRING_PATH } from '../../constants';
 import { timestampToDate } from '../../utils';
 
@@ -88,7 +88,7 @@ export const toFirebaseExpense = (userId: string, expense: ExpenseInput): Stored
   ...optionalFields(expense),
 });
 
-const fromFirebaseExpense = (id: string, data: StoredExpense): Expense => ({
+export const fromFirebaseExpense = (id: string, data: StoredExpense): Expense => ({
   id,
   userId: data.userId,
   amount: data.amount,
@@ -221,7 +221,7 @@ export const syncPendingExpensesToFirebase = async (
   userId: string,
   pendingExpenses: Expense[],
   onSuccess: () => void,
-  onError: (error: any) => void
+  onError: (error: unknown) => void
 ): Promise<void> => {
   const userExpensesRef = ref(db, USER_EXPENSES_PATH(userId));
   const syncPromises = pendingExpenses.map(pendingExpense => {
@@ -266,7 +266,7 @@ export const syncRestoredCsvToFirebase = async (
   restoredExpenses: Expense[],
   existingExpenses: Expense[],
   onSuccess: (count: number) => void,
-  onError: (error: any) => void
+  onError: (error: unknown) => void
 ): Promise<void> => {
   const existing = new Map(existingExpenses.map(e => [e.id, e]));
   const updates: Record<string, StoredExpense> = {};
@@ -392,7 +392,7 @@ export const subscribeToExpenses = (
   db: Database,
   userId: string,
   onData: (expenses: Expense[]) => void,
-  onError: (error: any) => void
+  onError: (error: unknown) => void
 ): (() => void) => {
   const userExpensesRef = ref(db, USER_EXPENSES_PATH(userId));
 
@@ -489,7 +489,7 @@ export const subscribeToUserPreferences = (
   db: Database,
   userId: string,
   onData: (preferences: UserPreferences | null) => void,
-  onError: (error: any) => void
+  onError: (error: unknown) => void
 ): (() => void) => {
   const preferencesRef = ref(db, USER_PREFERENCES_PATH(userId));
 
@@ -574,7 +574,7 @@ export const migrateExpensesToDefaultCurrency = async (
 export const migrateExpensesToBaseAmounts = async (
   db: Database,
   userId: string,
-  rates: any
+  rates: ExchangeRates
 ): Promise<number> => {
   const userExpensesRef = ref(db, USER_EXPENSES_PATH(userId));
 
@@ -606,8 +606,6 @@ export const migrateExpensesToBaseAmounts = async (
               migratedCount++;
             }
           });
-          debugger;
-
 
           try {
             await Promise.all(updatePromises);

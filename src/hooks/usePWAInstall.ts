@@ -20,56 +20,34 @@ interface UsePWAInstallReturn {
 const DISMISS_KEY = 'pwa-install-dismissed';
 const DISMISS_DURATION = 7 * 24 * 60 * 60 * 1000; // 7 days in milliseconds
 
+const isStandalone = (): boolean =>
+    window.matchMedia('(display-mode: standalone)').matches ||
+    (window.navigator as Navigator & { standalone?: boolean }).standalone === true; // iOS Safari
+
+const detectPlatform = (): Platform => {
+    const userAgent = navigator.userAgent.toLowerCase();
+    if (/iphone|ipad|ipod/.test(userAgent)) return 'ios';
+    if (/android/.test(userAgent)) return 'android';
+    if (/windows/.test(userAgent)) return 'windows';
+    if (/mac/.test(userAgent)) return 'mac';
+    return 'other';
+};
+
+/** True for 7 days after the user closed the prompt */
+const wasDismissed = (): boolean => {
+    try {
+        const { timestamp } = JSON.parse(localStorage.getItem(DISMISS_KEY) || '{}');
+        return Date.now() - timestamp < DISMISS_DURATION;
+    } catch {
+        return false;
+    }
+};
+
 export const usePWAInstall = (): UsePWAInstallReturn => {
     const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-    const [platform, setPlatform] = useState<Platform>('other');
-    const [isInstalled, setIsInstalled] = useState(false);
-    const [isDismissed, setIsDismissed] = useState(false);
-
-    // Detect platform
-    useEffect(() => {
-        const userAgent = navigator.userAgent.toLowerCase();
-        const isStandalone = window.matchMedia('(display-mode: standalone)').matches;
-
-        // Check if already installed
-        if (isStandalone || (window.navigator as any).standalone === true) {
-            setIsInstalled(true);
-            return;
-        }
-
-        // Detect platform
-        if (/iphone|ipad|ipod/.test(userAgent)) {
-            setPlatform('ios');
-        } else if (/android/.test(userAgent)) {
-            setPlatform('android');
-        } else if (/windows/.test(userAgent)) {
-            setPlatform('windows');
-        } else if (/mac/.test(userAgent)) {
-            setPlatform('mac');
-        } else {
-            setPlatform('other');
-        }
-    }, []);
-
-    // Check if user has dismissed the prompt
-    useEffect(() => {
-        const dismissedData = localStorage.getItem(DISMISS_KEY);
-        if (dismissedData) {
-            try {
-                const { timestamp } = JSON.parse(dismissedData);
-                const now = Date.now();
-                if (now - timestamp < DISMISS_DURATION) {
-                    setIsDismissed(true);
-                } else {
-                    // Expired, remove from storage
-                    localStorage.removeItem(DISMISS_KEY);
-                }
-            } catch (error) {
-                console.error('Error parsing dismiss data:', error);
-                localStorage.removeItem(DISMISS_KEY);
-            }
-        }
-    }, []);
+    const [platform] = useState<Platform>(detectPlatform);
+    const [isInstalled, setIsInstalled] = useState(isStandalone);
+    const [isDismissed, setIsDismissed] = useState(wasDismissed);
 
     // Listen for beforeinstallprompt event (Chrome, Edge, Samsung Internet)
     useEffect(() => {

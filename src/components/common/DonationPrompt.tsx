@@ -4,6 +4,7 @@
  */
 
 import { useState, useEffect } from 'react';
+import type { Database } from 'firebase/database';
 import { DonationModal } from './DonationModal';
 import { DONATION_PROMPT_CONFIG } from '../../constants/donation';
 
@@ -11,7 +12,7 @@ interface DonationPromptProps {
     userId: string | null;
     isAuthenticated: boolean;
     totalTransactions: number;
-    db: any;
+    db: Database | null;
 }
 
 const STORAGE_KEY = 'donation_prompt_data';
@@ -61,6 +62,7 @@ export const DonationPrompt: React.FC<DonationPromptProps> = ({
             }
         };
 
+        // eslint-disable-next-line react-hooks/set-state-in-effect -- hide the prompt until the new user is checked
         setExclusionChecked(false);
         checkExclusionList();
     }, [db, userId, isAuthenticated]);

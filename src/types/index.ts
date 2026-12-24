@@ -15,7 +15,7 @@ export interface Expense {
   dateStr: string;
   timeStr: string;
   syncStatus: 'synced' | 'pending';
-  metadata?: Record<string, any>;
+  metadata?: Record<string, unknown>;
   /**
    * Absent means a normal expense. 'credit' is income. 'refund' reduces spending.
    * 'transfer' moves money between own accounts (card bill, wallet top-up). A transfer is not income or spending.
