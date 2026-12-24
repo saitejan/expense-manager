@@ -16,6 +16,7 @@ npm run dev                   # http://localhost:5173
 |---------|-------------|
 | `npm run dev` | Vite dev server (port 5173) |
 | `npm run build` | TypeScript check + Vite production build to `/dist` |
+| `npm test` | Vitest |
 | `npm run lint` | ESLint |
 | `npm run preview` | Preview production build locally |
 | `npm run deploy` | Build + deploy to GitHub Pages via `gh-pages` |
@@ -213,7 +214,7 @@ Currency, exportUrl, scriptToken (Apps Script token, never in backups), statsCur
 - **Constants:** All magic strings, keys, and config values live in `constants/`. Never hardcode in components.
 - **Services:** Side-effect code (Firebase, API calls, localStorage) isolated in `services/`. Hooks call services; components never call services directly.
 - **Types:** All shared interfaces in `types/index.ts`. Gmail-specific types in `types/gmail.ts`.
-- **No test framework.** Pure helpers have assertions in `scripts/selfcheck.ts`: `node --experimental-strip-types scripts/selfcheck.ts`.
+- **Tests** are in `tests/` (Vitest): `npm test`. Fixtures in `tests/fixtures.ts` are made up; never paste real alerts or balances. `tests/database.test.ts` fails when the serializer writes a field that `firebase-rules.json` does not accept.
 - **Writing style: ASD-STE100 Simplified Technical English, about 80% strict.** This applies to all human-language text in the repo: code comments, JSDoc, docs (README, CLAUDE.md), commit messages and PR text. Follow the main rules:
   - One idea per sentence. Keep sentences short: 20 words or fewer for instructions, 25 for descriptions.
   - Use the active voice and the present tense where possible.

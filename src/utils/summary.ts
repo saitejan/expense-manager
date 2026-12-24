@@ -1,5 +1,5 @@
 /**
- * Month-end summary and the spending calendar on the Stats tab. Pure helpers, checked in scripts/selfcheck.ts.
+ * Month-end summary and the spending calendar on the Stats tab. Pure helpers, tested in tests/summary.test.ts.
  */
 
 import type { Expense } from '../types';
