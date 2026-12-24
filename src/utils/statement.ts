@@ -28,12 +28,13 @@ export const parseStatementDate = (text: string): string | null => {
   else if ((match = t.match(/^(\d{1,2})[\s/-]([a-z]{3})[a-z]*[\s/,-]+(\d{2,4})\b/))) [d, m, y] = [Number(match[1]), MONTHS.indexOf(match[2]) + 1, Number(match[3])];
   else return null;
   if (y < 100) y += 2000;
-  if (m < 1 || m > 12 || d < 1 || d > 31) return null;
+  if (m < 1 || m > 12 || d < 1 || d > new Date(y, m, 0).getDate()) return null; // no 31 Feb
   return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 };
 
 const parseMoney = (text: string | undefined): number => {
-  const n = parseFloat((text || '').replace(/[^0-9.-]/g, ''));
+  // Take the number itself: in "Rs. 1,299.00" the dot after "Rs" is not a decimal point
+  const n = parseFloat((text || '').replace(/,/g, '').match(/\d+(?:\.\d+)?|(?<![a-z])\.\d+/i)?.[0] ?? '');
   return Number.isFinite(n) ? Math.abs(n) : 0;
 };
 

@@ -2,7 +2,7 @@
  * Statistics view showing yearly and monthly expense summaries with trend charts
  */
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo } from 'react';
 import { Calendar, ArrowLeft, ArrowRight, BarChart3, Grid3x3 } from 'lucide-react';
 import type { Expense, AnnualTotal, ExchangeRates, Trip } from '../../types';
 import { TransactionList } from '../../components/common/TransactionList';
@@ -36,8 +36,6 @@ interface StatsViewProps {
   handleEditExpense: (id: string) => void;
   currency: string;
   allExpenses: Expense[];
-  statsCurrency: string;
-  updateStatsCurrency: (currency: string) => void;
   exchangeRates: ExchangeRates | null;
   trips: Record<string, Trip>;
   onViewReceipt: (id: string) => void;
@@ -74,8 +72,6 @@ export const StatsView: React.FC<StatsViewProps> = ({
   handleEditExpense,
   currency,
   allExpenses,
-  statsCurrency,
-  updateStatsCurrency,
   exchangeRates,
   trips,
   onViewReceipt,
@@ -88,10 +84,10 @@ export const StatsView: React.FC<StatsViewProps> = ({
   const [chartType, setChartType] = useState<ChartType>('bar');
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
 
-  // Clear category selection when time view changes
-  useEffect(() => {
-    setSelectedCategory(null);
-  }, [timeView]);
+  const changeTimeView = (next: TimeView) => {
+    setTimeView(next);
+    setSelectedCategory(null); // the category may not exist in the new period
+  };
 
   const handleMonthClick = (monthIndex: number) => {
     setFilterMonth(monthIndex);
@@ -105,14 +101,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
       return expense.amountINR || expense.amount;
     } else if (currency === 'USD') {
       return expense.amountUSD || expense.amount;
-    } else if (currency === 'TODO') {
-      // TODO
-        if(statsCurrency === 'EUR') {
-          updateStatsCurrency('USD');
-        }
-        return expense.amount;
-    } 
-    else {
+    } else {
       // For other currencies, convert from USD using live rates
       if (expense.currency === currency) {
         return expense.amount;
@@ -206,7 +195,8 @@ export const StatsView: React.FC<StatsViewProps> = ({
       default:
         return [];
     }
-  }, [allExpenses, filterYear, filterMonth, timeView, annualTotals, currency]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allExpenses, filterYear, filterMonth, timeView, annualTotals, currency, exchangeRates]);
 
   // Time-scoped expenses for category and description analysis
   const scopedExpenses = useMemo(() => {
@@ -243,7 +233,8 @@ export const StatsView: React.FC<StatsViewProps> = ({
         percentage: grandTotal > 0 ? (data.amount / grandTotal) * 100 : 0,
         avgPerTransaction: data.count > 0 ? data.amount / data.count : 0,
       }));
-  }, [scopedExpenses, currency]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scopedExpenses, currency, exchangeRates]);
 
   // Filtered expenses for selected category drill-down
   const categoryFilteredExpenses = useMemo(() => {
@@ -289,7 +280,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
             <label className="block text-sm font-medium text-gray-700 mb-2">Time Period</label>
             <div className="flex gap-2">
               <button
-                onClick={() => setTimeView('daily')}
+                onClick={() => changeTimeView('daily')}
                 className={`px-4 py-2 text-sm font-medium rounded-lg transition ${timeView === 'daily'
                   ? 'bg-indigo-600 text-white'
                   : 'bg-white text-gray-700 hover:bg-indigo-50'
@@ -298,7 +289,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
                 Daily
               </button>
               <button
-                onClick={() => setTimeView('monthly')}
+                onClick={() => changeTimeView('monthly')}
                 className={`px-4 py-2 text-sm font-medium rounded-lg transition ${timeView === 'monthly'
                   ? 'bg-indigo-600 text-white'
                   : 'bg-white text-gray-700 hover:bg-indigo-50'
@@ -307,7 +298,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
                 Monthly
               </button>
               <button
-                onClick={() => setTimeView('yearly')}
+                onClick={() => changeTimeView('yearly')}
                 className={`px-4 py-2 text-sm font-medium rounded-lg transition ${timeView === 'yearly'
                   ? 'bg-indigo-600 text-white'
                   : 'bg-white text-gray-700 hover:bg-indigo-50'

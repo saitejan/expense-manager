@@ -6,6 +6,8 @@
 import { useState, useCallback, useEffect } from 'react';
 import type { ParsedTransaction } from '../types/gmail';
 import type { Expense } from '../types';
+import type { Auth, User } from 'firebase/auth';
+import { errorMessage } from '../utils/errors';
 import { signInWithGoogle } from '../services/firebase/auth';
 import { fetchGmailMessages, getGmailToken, clearGmailToken, gmailTokenExpiresAt } from '../services/gmail/gmailService';
 import { parseTransactionEmails, deduplicateTransactions } from '../services/gmail/emailParser';
@@ -19,8 +21,8 @@ import {
 export type SyncStatus = 'idle' | 'syncing' | 'success' | 'error';
 
 interface UseGmailSyncParams {
-    auth: any;
-    user: any;
+    auth: Auth | null;
+    user: User | null;
     expenses: Expense[];
     onTransactionsParsed?: (transactions: ParsedTransaction[]) => void;
 }
@@ -33,29 +35,6 @@ export const useGmailSync = ({ auth, user, expenses, onTransactionsParsed }: Use
     const [syncError, setSyncError] = useState<string | null>(null);
     const [parsedTransactions, setParsedTransactions] = useState<ParsedTransaction[]>([]);
     const [loading, setLoading] = useState(false);
-
-    /**
-     * Trigger Gmail permission request via Firebase Sign-In
-     */
-    const handleSyncWithGmail = useCallback(async () => {
-        try {
-            setSyncStatus('syncing');
-            setSyncError(null);
-
-            // Clear the old token so that sign-in gets a fresh one
-            clearGmailToken();
-
-            // Trigger re-auth with Gmail scope
-            await signInWithGoogle(auth, setLoading, true);
-
-            // If sign-in successful, proceed to sync
-            await syncGmailTransactions();
-        } catch (error: any) {
-            console.error('Gmail sync initialization failed:', error);
-            setSyncError(error.message || 'Failed to initialize Gmail sync');
-            setSyncStatus('error');
-        }
-    }, [auth]);
 
     /**
      * Disconnect Gmail account
@@ -124,12 +103,35 @@ export const useGmailSync = ({ auth, user, expenses, onTransactionsParsed }: Use
             if (onTransactionsParsed) {
                 onTransactionsParsed(transactions);
             }
-        } catch (error: any) {
+        } catch (error) {
             console.error('Gmail sync failed:', error);
-            setSyncError(error.message || 'Failed to sync Gmail transactions');
+            setSyncError(errorMessage(error, 'Failed to sync Gmail transactions'));
             setSyncStatus('error');
         }
-    }, [user, gmailSettings, expenses, onTransactionsParsed]);
+    }, [gmailSettings, expenses, onTransactionsParsed]);
+
+    /**
+     * Trigger Gmail permission request via Firebase Sign-In
+     */
+    const handleSyncWithGmail = useCallback(async () => {
+        try {
+            setSyncStatus('syncing');
+            setSyncError(null);
+
+            // Clear the old token so that sign-in gets a fresh one
+            clearGmailToken();
+
+            // Trigger re-auth with Gmail scope
+            await signInWithGoogle(auth, setLoading, true);
+
+            // If sign-in successful, proceed to sync
+            await syncGmailTransactions();
+        } catch (error) {
+            console.error('Gmail sync initialization failed:', error);
+            setSyncError(errorMessage(error, 'Failed to initialize Gmail sync'));
+            setSyncStatus('error');
+        }
+    }, [auth, syncGmailTransactions]);
 
     /**
      * Update Gmail settings

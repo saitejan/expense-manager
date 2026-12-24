@@ -7,6 +7,8 @@ import { useState, useEffect, useRef, useCallback, useMemo, lazy, Suspense } fro
 import { PlusCircle, DollarSign, Calendar, Settings, Cloud, Wallet } from 'lucide-react';
 
 // Types
+import type { Database } from 'firebase/database';
+import type { Auth, User } from 'firebase/auth';
 import type { Account, Expense, FormState, ViewType } from './types';
 import type { ParsedTransaction } from './types/gmail';
 
@@ -45,6 +47,7 @@ import { getExchangeRates, convertToBaseAmounts } from './services/exchangeRate'
 
 // Utils
 import { showModal } from './utils';
+import { errorMessage } from './utils/errors';
 import { saveFile, pickTextFile } from './utils/files';
 import { markPossibleDuplicates, applyMerchantAliases, learnMerchantAliases, applyCategoryRules, applyAccounts, applyTransferHints, matchesLast4 } from './utils/transactions';
 import { detectRecurring } from './utils/subscriptions';
@@ -83,11 +86,11 @@ const App = () => {
   const [pendingExpenses, setPendingExpenses] = useState<Expense[]>([]);
 
   const [loading, setLoading] = useState(true);
-  const [db, setDb] = useState<any>(null);
-  const [auth, setAuth] = useState<any>(null);
+  const [db, setDb] = useState<Database | null>(null);
+  const [auth, setAuth] = useState<Auth | null>(null);
 
   const [restoredData, setRestoredData] = useState<Expense[] | null>(null);
-  const [user, setUser] = useState<any | null>(null);
+  const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const isAuthenticated = !!user;
 
@@ -96,7 +99,6 @@ const App = () => {
     exportUrl,
     scriptToken,
     currency,
-    statsCurrency,
     budgets,
     trips,
     smsInboxToken,
@@ -116,7 +118,6 @@ const App = () => {
     updateScriptToken,
     resetSettings,
     updateCurrency,
-    updateStatsCurrency,
     updateGmailSyncSettings,
     updateBudgets,
     updateTrips,
@@ -478,7 +479,7 @@ const App = () => {
         setLoading(false);
         setAuthReady(true);
         loadExpensesFromLocalStorage(setExpenses, setPendingExpenses);
-        setView('auth');
+        setView(localStorage.getItem(LOCAL_STORAGE_KEY) ? 'list' : 'auth');
         return;
       }
 
@@ -490,7 +491,7 @@ const App = () => {
         setDb(database);
         setAuth(firebaseAuth);
 
-        const unsubscribe = setupAuthStateListener(firebaseAuth, (currentUser: any) => {
+        const unsubscribe = setupAuthStateListener(firebaseAuth, (currentUser) => {
           if (currentUser) {
             setUser(currentUser);
             setView('list');
@@ -510,11 +511,10 @@ const App = () => {
         setLoading(false);
         setAuthReady(true);
         loadExpensesFromLocalStorage(setExpenses, setPendingExpenses);
-        setView('auth');
+        setView(localStorage.getItem(LOCAL_STORAGE_KEY) ? 'list' : 'auth');
       }
     };
     initFirebase();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Sync pending expenses to Firebase
@@ -534,9 +534,9 @@ const App = () => {
         setLoading(false);
         syncInProgressRef.current = false;
       },
-      (error: any) => {
+      (error) => {
         console.error("Error during sync of pending data:", error);
-        showModal('Sync Failed', `Failed to upload offline data: ${error.message}.`);
+        showModal('Sync Failed', `Failed to upload offline data: ${errorMessage(error)}.`);
         setLoading(false);
         syncInProgressRef.current = false;
       }
@@ -549,11 +549,14 @@ const App = () => {
       console.log(`Auto-sync triggered: ${pendingExpensesRef.current.length} pending items.`);
       syncPendingExpensesToFirebase(pendingExpensesRef.current, user.uid);
     }
+    // The sync function changes on every render; only a new connection or sign-in may start a sync.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOnline, isAuthenticated, db, user]);
 
   // Real-time Database Listener
   useEffect(() => {
     if (!db || !user || !isOnline) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- nothing to subscribe to, so clear the spinner
       setLoading(false);
       return;
     }
@@ -562,12 +565,12 @@ const App = () => {
     const unsubscribe = subscribeToExpenses(
       db,
       user.uid,
-      (fetchedExpenses: any) => {
+      (fetchedExpenses) => {
         setExpenses(fetchedExpenses);
         setLoading(false);
         saveAllExpensesToLocalStorage(fetchedExpenses, pendingExpensesRef.current);
       },
-      (_error: any) => {
+      () => {
         setLoading(false);
         if (isAuthenticated && isOnline) {
           showModal("Access Denied", "Could not load data. Check auth/rules.", false, () => handleSignOut());
@@ -665,9 +668,9 @@ const App = () => {
             showModal('Import Complete', `${count} records processed and synchronized with the cloud.`);
             setLoading(false);
           },
-          (error: any) => {
+          (error) => {
             console.error("Error during CSV import sync:", error);
-            showModal('Import Failed', `Failed to complete synchronization: ${error.message}.`);
+            showModal('Import Failed', `Failed to complete synchronization: ${errorMessage(error)}.`);
             setLoading(false);
           }
         );
@@ -801,9 +804,9 @@ const App = () => {
         showModal('Backup Loaded', `${parsedData.length} records loaded from CSV. Go to Settings > Cloud & Data Sync to import them.`);
         setView('settings');
 
-      } catch (error: any) {
+      } catch (error) {
         console.error("CSV Parsing Error:", error);
-        showModal('Restore Failed', `Error parsing CSV: ${error.message}`);
+        showModal('Restore Failed', `Error parsing CSV: ${errorMessage(error)}`);
         setRestoredData(null);
       }
     }, () => {
@@ -832,9 +835,9 @@ const App = () => {
           setRestoredData(null);
 
           showModal('Data Deleted', 'All expense data has been permanently deleted.');
-        } catch (error: any) {
+        } catch (error) {
           console.error("Error deleting all data:", error);
-          showModal('Delete Failed', `Failed to delete all data: ${error.message}`);
+          showModal('Delete Failed', `Failed to delete all data: ${errorMessage(error)}`);
         } finally {
           setLoading(false);
         }
@@ -957,7 +960,7 @@ const App = () => {
       );
     }
 
-    if (!isAuthenticated && !localStorage.getItem(LOCAL_STORAGE_KEY) && view === 'auth') {
+    if (!isAuthenticated && view === 'auth') {
       return (
         <AuthView
           loading={loading}
@@ -1137,8 +1140,6 @@ const App = () => {
               handleEditExpense={handleEditExpense}
               currency={currency}
               allExpenses={spendExpenses}
-              statsCurrency={statsCurrency}
-              updateStatsCurrency={updateStatsCurrency}
               exchangeRates={statsExchangeRates}
               trips={trips}
               onViewReceipt={handleViewReceipt}

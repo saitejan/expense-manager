@@ -26,6 +26,15 @@ const determineTransactionType = (subject: string, body: string): 'debit' | 'cre
     // Debit alerts can mention refunds in their footer. So a debit word rules out a refund.
     if (/\b(refund|refunded|reversal|reversed)\b/.test(combinedText) && !/\b(debited|spent|withdrawn|purchase)\b/.test(combinedText)) return 'refund';
 
+    // A transfer the user sent: "NEFT of Rs 5000 to RAVI credited to the beneficiary account"
+    if (/\bcredited\s+to\s+(?:the\s+)?(?:beneficiary|payee|merchant)\b/.test(combinedText)) return 'debit';
+
+    // Money in that mentions a payment: "credited to A/c XX1234 by UPI payment from RAVI", "received a payment of Rs 500".
+    // "Payment" alone says nothing about the direction. A payment to a credit card is not income, so it stays out.
+    const sent = /\b(?:debited|deducted|paid|spent|withdrawn|purchase)\b/.test(combinedText);
+    const arrived = /\b(?:credited|deposited|cashback)\b|\breceived\s+(?:a\s+)?payment\b|\breceived\b.*\bfrom\b/.test(combinedText);
+    if (arrived && !sent && !/\bcredit\s*card\b/.test(combinedText)) return 'credit';
+
     const debitKeywords = ['debited', 'deducted', 'paid', 'spent', 'withdrawn', 'purchase', 'payment'];
     // "has a credit by NEFT" (SBI); "credit card" stays out
     if (/\b(?:a|has a)\s+credit\s+(?:by|of)\b/.test(combinedText) && !/\bdebit/.test(combinedText)) return 'credit';
@@ -58,6 +67,7 @@ const FALLBACK_MERCHANT_PATTERNS = [
 const cleanMerchant = (merchant: string): string =>
     merchant
         .replace(/^VPA\s+/i, '')
+        .replace(/^payment\s+(?:from|to)\s+/i, '') // "towards payment from ACME" → "ACME"
         .replace(/\s+(?:ref|refno|upi)\b.*$/i, '') // "NETFLIX Ref No 6345…" → "NETFLIX"
         .replace(/@[A-Za-z]+$/, '')
         .replace(/(?<=[A-Za-z])\d{4,}$/, '') // terminal/store id glued to the name
@@ -74,6 +84,17 @@ export const isUpcomingDebit = (text: string): boolean => {
     if (/\bpre[- ]?debit\b|\b(?:will|would|shall|to)\s+be\s+(?:auto[- ]?)?(?:debited|deducted|presented|charged|collected|paid)\b|\b(?:is|are|falls?)\s+due\b|\bscheduled\s+(?:for|on)\b|\bupcoming\b|\breminder\b/i.test(t)) return true;
     // "due on/by/date" alone also appears in receipts ("Thank you for the payment … next due date …")
     return /\bdue\s+(?:on|by|date)\b/i.test(t) && !/\b(?:debited|spent|paid|payment of|credited|received|withdrawn)\b/i.test(t);
+};
+
+/**
+ * Alerts that name an amount but move no money: a one-time password, or a declined or failed payment.
+ * An alert that says "debited" or "spent" always counts, because its footer can mention OTPs or failures.
+ */
+export const isNotATransaction = (text: string): boolean => {
+    const t = text.slice(0, 4000);
+    if (/\b(?:debited|spent|withdrawn|credited)\b/i.test(t)) return false;
+    return /\b(?:otp|one[- ]time\s+password)\b[^.]{0,40}?\b\d{4,8}\b|\b\d{4,8}\s+is\s+(?:the\s+|your\s+)?(?:\w+\s+)?(?:otp|one[- ]time)\b/i.test(t)
+        || /\b(?:declined|unsuccessful|(?:has\s+|have\s+)?failed)\b/i.test(t);
 };
 
 /** "A/c XX1234", "Card ending 1234", "a/c no. ****1234" → "1234". ICICI masks all but 3: "Acct XX234" → "234". */
@@ -135,6 +156,8 @@ export const parseTransactionEmail = (email: {
         // Bank alerts put the amount, merchant and balance near the top.
         const subject = email.subject.slice(0, 300);
         const body = email.body.slice(0, 4000);
+
+        if (isNotATransaction(`${subject} ${body}`)) return null;
 
         // Find matching pattern
         const pattern = findMatchingPattern(subject, body);

@@ -5,6 +5,7 @@
 
 import type { Expense } from '../../types';
 import { suggestTagFromHistory } from '../../utils/quickAdd.ts';
+import { hasKeyword } from '../../utils/keywords.ts';
 
 
 interface TagRule {
@@ -42,7 +43,7 @@ const TAG_RULES: TagRule[] = [
     {
         tag: 'Travel',
         keywords: [
-            'uber', 'ola', 'rapido', 'flight', 'airline', 'indigo', 'spicejet',
+            'uber', 'uberindia', 'ola', 'olacabs', 'rapido', 'flight', 'airline', 'indigo', 'spicejet',
             'hotel', 'booking', 'makemytrip', 'goibibo', 'cleartrip', 'travel',
             'train', 'irctc', 'bus', 'redbus', 'taxi', 'cab', 'transport',
             'metro', 'petrol', 'fuel', 'shell', 'bpcl', 'hpcl', 'iocl', 'fastag'
@@ -62,7 +63,7 @@ const TAG_RULES: TagRule[] = [
             'electricity', 'water', 'gas', 'internet', 'broadband', 'mobile',
             'recharge', 'bill', 'utility', 'rent', 'maintenance', 'insurance',
             'emi', 'loan', 'credit card', 'payment', 'jio', 'airtel', 'vi', 'bsnl',
-            'act fiber', 'tata sky', 'dish tv', 'bescom', 'kseb', 'hdfc ergo', 'lic',
+            'act fiber', 'tata sky', 'dish tv', 'bescom', 'kseb', 'hdfc ergo', 'lic', 'licindia',
             'upi', 'imps', 'txn', 'transfer', '@ybl', '@okaxis', '@okhdfc', '@okicici'
         ],
     },
@@ -80,7 +81,7 @@ export const suggestTag = (text: string): string => {
 
     // Find matching tag rule
     for (const rule of TAG_RULES) {
-        if (rule.keywords.some(keyword => lowerText.includes(keyword))) {
+        if (rule.keywords.some(keyword => hasKeyword(lowerText, keyword))) {
             return rule.tag;
         }
     }
@@ -115,9 +116,7 @@ export const getTagConfidence = (text: string, suggestedTag: string): number => 
     if (!rule) return 0.3;
 
     // Count matching keywords
-    const matchCount = rule.keywords.filter(keyword =>
-        lowerText.includes(keyword)
-    ).length;
+    const matchCount = rule.keywords.filter(keyword => hasKeyword(lowerText, keyword)).length;
 
     // Higher confidence with more matches
     return Math.min(0.5 + (matchCount * 0.2), 1.0);

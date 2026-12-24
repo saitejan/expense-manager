@@ -3,10 +3,12 @@
  * Generated from historical transaction data.
  *
  * Each rule has a display name and keyword patterns (lowercased).
- * A description matches if it contains ANY of the keywords.
+ * A description matches if it contains ANY of the keywords (short ones as whole words, see hasKeyword).
  * Rules are checked in order — first match wins.
  * Put more specific rules before broader ones.
  */
+
+import { hasKeyword } from '../utils/keywords.ts';
 
 interface GroupRule {
   group: string;
@@ -128,7 +130,7 @@ export const DESCRIPTION_GROUP_RULES: GroupRule[] = [
   { group: 'Car Petrol',          keywords: ['car petrol', 'petrol for xl6', 'petrol for car', 'petrol for chitti', 'petrol for re'] },
   { group: 'Petrol',              keywords: ['petrol'] },
   { group: 'Auto Rides',          keywords: ['auto to', 'auto from', 'auto for'] },
-  { group: 'Cab Rides',           keywords: ['cab to', 'cab from', 'cab for', 'rapido', 'uber'] },
+  { group: 'Cab Rides',           keywords: ['cab to', 'cab from', 'cab for', 'rapido', 'uber', 'uberindia', 'olacabs'] },
   { group: 'Tolls',               keywords: ['tolls', 'toll gates', 'annual toll', 'fastag'] },
   { group: 'EV Charging',         keywords: ['ev charging'] },
   { group: 'Metro',               keywords: ['metro'] },
@@ -233,7 +235,7 @@ const STOP_PREFIXES = [
 export function matchDescriptionGroup(description: string): string | null {
   const lower = description.trim().toLowerCase();
   for (const rule of DESCRIPTION_GROUP_RULES) {
-    if (rule.keywords.some(kw => lower.includes(kw))) {
+    if (rule.keywords.some(kw => hasKeyword(lower, kw))) {
       return rule.group;
     }
   }

@@ -12,6 +12,18 @@ export interface GmailMessage {
     from?: string;
 }
 
+/** The parts of the Gmail API reply that the app reads */
+interface GmailHeader {
+    name: string;
+    value: string;
+}
+
+interface GmailPart {
+    mimeType?: string;
+    body?: { data?: string };
+    parts?: GmailPart[];
+}
+
 /**
  * Gmail access token, in memory only. The token can read the whole inbox, so the app does not keep it in
  * browser storage, where any script on the origin can read it. After a reload, the user taps "Sync with Gmail" again.
@@ -53,13 +65,15 @@ const cleanEmailText = (text: string): string => {
  * Helper to decode base64url string
  */
 const decodeBase64 = (data: string) => {
-    return atob(data.replace(/-/g, '+').replace(/_/g, '/'));
+    const bytes = atob(data.replace(/-/g, '+').replace(/_/g, '/'));
+    // atob gives one character per byte. Decode as UTF-8, or "₹" arrives as three wrong characters.
+    return new TextDecoder().decode(Uint8Array.from(bytes, c => c.charCodeAt(0)));
 };
 
 /**
  * Helper to extract and clean body from message payload parts
  */
-const getBodyFromParts = (parts: any[]): string => {
+const getBodyFromParts = (parts: GmailPart[]): string => {
     let textBody = '';
     let htmlBody = '';
 
@@ -148,8 +162,8 @@ export const fetchGmailMessages = async (
 
                 const fullMessage = await messageResponse.json();
                 const headers = fullMessage.payload.headers;
-                const subject = headers.find((h: any) => h.name === 'Subject')?.value || '';
-                const dateHeader = headers.find((h: any) => h.name === 'Date')?.value || '';
+                const subject = headers.find((h: GmailHeader) => h.name === 'Subject')?.value || '';
+                const dateHeader = headers.find((h: GmailHeader) => h.name === 'Date')?.value || '';
 
                 // Extract body
                 let body = '';
@@ -210,8 +224,8 @@ export const fetchGmailMessageById = async (messageId: string): Promise<GmailMes
 
         const fullMessage = await response.json();
         const headers = fullMessage.payload.headers;
-        const subject = headers.find((h: any) => h.name === 'Subject')?.value || '';
-        const dateHeader = headers.find((h: any) => h.name === 'Date')?.value || '';
+        const subject = headers.find((h: GmailHeader) => h.name === 'Subject')?.value || '';
+        const dateHeader = headers.find((h: GmailHeader) => h.name === 'Date')?.value || '';
 
         // Extract body
         let body = '';

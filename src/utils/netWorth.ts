@@ -66,7 +66,7 @@ const toNumber = (cell: unknown): number => {
   if (typeof cell === 'number') return cell;
   if (typeof cell !== 'string') return NaN;
   const negative = /^\s*\(.*\)\s*$/.test(cell) || /^\s*-/.test(cell);
-  const n = parseFloat(cell.replace(/[^0-9.]/g, ''));
+  const n = parseFloat(cell.replace(/,/g, '').match(/\d+(?:\.\d+)?|(?<![a-z])\.\d+/i)?.[0] ?? '');
   return negative ? -n : n;
 };
 
