@@ -5,6 +5,7 @@
   "homepage": "https://saitejan.github.io/expense-manager/",
   "repository": "github:saitejan/expense-manager",
   "version": "0.0.0",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "predeploy": "npm run build",

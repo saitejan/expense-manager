@@ -72,3 +72,7 @@ Optional, and needs sign-in. The script reads your holdings tab for the net wort
 2. In Project Settings > Script Properties, add `READ_TOKEN` with a random value of 24 to 200 characters. Add `READ_SHEETS` (tab names, comma-separated) to limit what the app may read.
 3. Deploy as a web app: execute as you, access for anyone. The script refuses every request without the token.
 4. In the app, open Settings and enter the web app URL and the same token.
+
+## Licence
+
+[MIT](LICENSE)
