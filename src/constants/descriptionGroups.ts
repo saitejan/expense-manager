@@ -1,6 +1,6 @@
 /**
  * Description grouping rules for smart spend analysis.
- * Generated from historical transaction data.
+ * Common Indian shops, brands and everyday words. Keep personal names and places out: this file is public.
  *
  * Each rule has a display name and keyword patterns (lowercased).
  * A description matches if it contains ANY of the keywords (short ones as whole words, see hasKeyword).
@@ -17,7 +17,7 @@ interface GroupRule {
 
 export const DESCRIPTION_GROUP_RULES: GroupRule[] = [
   // ── Grocery & Retail Stores ──────────────────────────────
-  { group: 'KPN Fresh',           keywords: ['kpn fresh', 'kpn and reliance', 'kpn and instamart'] },
+  { group: 'KPN Fresh',           keywords: ['kpn fresh'] },
   { group: 'JioMart',             keywords: ['jiomart'] },
   { group: 'DMart',               keywords: ['dmart', 'd mart'] },
   { group: 'Big Basket',          keywords: ['big basket'] },
@@ -26,16 +26,11 @@ export const DESCRIPTION_GROUP_RULES: GroupRule[] = [
   { group: 'Instamart',           keywords: ['instamart'] },
   { group: 'Reliance',            keywords: ['reliance shopping', 'reliance smart'] },
   { group: 'Vishal Mart',         keywords: ['vishal mart'] },
-  { group: 'Families Hypermart',  keywords: ['families hypermart'] },
-  { group: 'Siri Supermarket',    keywords: ['siri supermarket'] },
-  { group: 'Start Hypermarket',   keywords: ['start hypermarket'] },
   { group: 'Heritage',            keywords: ['at heritage', 'shopping at heritage'] },
   { group: 'More Supermarket',    keywords: ['more supermarket'] },
   { group: 'Lulu Hypermarket',    keywords: ['lulu hypermarket'] },
   { group: 'Star Bazaar',         keywords: ['star bazaar'] },
   { group: 'Kirana Store',        keywords: ['kirana store'] },
-  { group: 'Gopal Store',         keywords: ['gopal general store', 'gopal store', 'gopal general'] },
-  { group: 'Bmart',               keywords: ['bmart'] },
   { group: 'General Store',       keywords: ['general store'] },
   { group: 'Supermarket',         keywords: ['at supermarket'] },
   { group: 'Westside',            keywords: ['westside'] },
@@ -52,15 +47,10 @@ export const DESCRIPTION_GROUP_RULES: GroupRule[] = [
   { group: 'CRED',                keywords: ['in cred', 'cred'] },
 
   // ── Medical & Hospital ───────────────────────────────────
-  { group: 'Meghana Hospital',    keywords: ['meghana hospital', 'meghana medical', 'expenses in meghana', 'near meghana'] },
-  { group: 'Aster Hospital',      keywords: ['aster', 'baby: aster'] },
-  { group: 'PM Medical',          keywords: ['pm medical'] },
-  { group: 'Baptist Hospital',    keywords: ['baptist'] },
-  { group: 'Currex Hospital',     keywords: ['currex hospital', 'currex'] },
   { group: 'Clove Dental',        keywords: ['clove dental'] },
   { group: 'Dental',              keywords: ['dental clinic', 'root canal', 'teeth extraction'] },
   { group: 'Apollo',              keywords: ['apollo'] },
-  { group: 'Medical / Pharmacy',  keywords: ['medical expenses', 'pharmacy bill', 'hospital bill', 'medi expenses', 'hospital op', 'medicines', 'for tablets', 'tablets for', 'cold tablets', 'calcium tablets', 'for fever', 'health checkup', 'doctor', 'consultation', 'eye drops', 'cough syrup', 'cofsils', 'strepstrils', 'vitamin', 'd3 ', 'iron drops', 'arg 9', 'omega 3'] },
+  { group: 'Medical / Pharmacy',  keywords: ['medical expenses', 'pharmacy', 'hospital', 'medicine', 'tablets', 'health checkup', 'doctor', 'consultation'] },
 
   // ── Dairy & Staples ──────────────────────────────────────
   { group: 'Milk & Curd',         keywords: ['milk and curd', 'milk and bru', 'milk and eggs', 'milk and banana', 'milk and mango', 'milk and tyre', 'milk packet', 'curd and', 'dosa batter, milk', 'milk, curd', 'milk and zepto'] },
@@ -102,40 +92,24 @@ export const DESCRIPTION_GROUP_RULES: GroupRule[] = [
   { group: 'Zomato',              keywords: ['zomato'] },
   { group: 'KFC',                 keywords: ['kfc'] },
   { group: 'A2B',                 keywords: ['a2b'] },
-  { group: 'Abhiruchi',           keywords: ['abhiruchi'] },
-  { group: 'Nandhana Palace',     keywords: ['nandhana palace'] },
-  { group: 'Prakruthi',           keywords: ['prakruthi'] },
-  { group: 'Kaveri Restaurant',   keywords: ['kaveri restaurant'] },
-  { group: 'Shubh Sagar',        keywords: ['shubh sagar'] },
   { group: 'Subway',              keywords: ['subway'] },
   { group: 'Burger King',         keywords: ['burger king'] },
   { group: 'Pizza Hut',           keywords: ['pizza hut'] },
   { group: "Domino's",            keywords: ["domino's", 'dominos'] },
-  { group: "Amma's Pastries",     keywords: ["amma's pastries"] },
-  { group: 'Frosty Bite',         keywords: ['frosty bite'] },
-  { group: 'S2 Restaurant',       keywords: ['at s2'] },
   { group: 'Cafe Coffee Day',     keywords: ['cafe coffee day'] },
-  { group: 'Mangalya',            keywords: ['mangalya'] },
-  { group: 'Kala Grand',          keywords: ['kala grand'] },
-  { group: 'Nandi Grand',         keywords: ['nandi grand'] },
-  { group: 'MTC Parcel',          keywords: ['mtc parcel'] },
-  { group: 'Bhayiji',             keywords: ['bhayiji'] },
-  { group: 'Rs Patha Ruchulu',    keywords: ['rs patha ruchulu', 'palle ruchulu'] },
-  { group: 'Bier Garden',         keywords: ['bier garden'] },
   { group: 'Lunch at Office',     keywords: ['lunch at office'] },
   { group: 'Dining Out',          keywords: ['lunch at', 'dinner at', 'breakfast at', 'food at'] },
 
   // ── Transport ────────────────────────────────────────────
-  { group: 'Bike Petrol',         keywords: ['bike petrol', 'petrol at shell', 'petrol for xpulse', 'petrol at plvd', 'bike petrol'] },
-  { group: 'Car Petrol',          keywords: ['car petrol', 'petrol for xl6', 'petrol for car', 'petrol for chitti', 'petrol for re'] },
+  { group: 'Bike Petrol',         keywords: ['bike petrol'] },
+  { group: 'Car Petrol',          keywords: ['car petrol', 'petrol for car'] },
   { group: 'Petrol',              keywords: ['petrol'] },
   { group: 'Auto Rides',          keywords: ['auto to', 'auto from', 'auto for'] },
   { group: 'Cab Rides',           keywords: ['cab to', 'cab from', 'cab for', 'rapido', 'uber', 'uberindia', 'olacabs'] },
   { group: 'Tolls',               keywords: ['tolls', 'toll gates', 'annual toll', 'fastag'] },
   { group: 'EV Charging',         keywords: ['ev charging'] },
   { group: 'Metro',               keywords: ['metro'] },
-  { group: 'Office Travel',       keywords: ['ofc travel'] },
-  { group: 'Bus Tickets',         keywords: ['bus ticket', 'bus stop', 'to blr', 'to plvd', 'blr to', 'plvd to', 'hyd to', 'vijayawada'] },
+  { group: 'Bus Tickets',         keywords: ['bus ticket', 'bus stop'] },
   { group: 'Bike Parking',        keywords: ['bike parking'] },
   { group: 'Parking',             keywords: ['parking'] },
 
@@ -159,14 +133,12 @@ export const DESCRIPTION_GROUP_RULES: GroupRule[] = [
 
   // ── Recharges ────────────────────────────────────────────
   { group: 'Jio Recharge',        keywords: ['jio recharge', 'self jio', 'jio dongle', 'jio addon'] },
-  { group: 'Moni Recharge',       keywords: ['recharge for moni', 'moni recharge', 'moni airtel'] },
   { group: 'Recharges',           keywords: ['recharge'] },
 
   // ── Baby & Family ────────────────────────────────────────
   { group: 'Diapers',             keywords: ['diapers'] },
-  { group: 'Baby Expenses',       keywords: ['baby:', 'baby doctor', 'baby gajjalu', 'baby photoshoot', 'baby holder', 'baby body wash', 'baby corn'] },
+  { group: 'Baby Expenses',       keywords: ['baby:', 'baby'] },
   { group: 'Vaccination',         keywords: ['vaccination'] },
-  { group: 'Sathvika',            keywords: ['sathvika'] },
 
   // ── Cooking Essentials ───────────────────────────────────
   { group: 'Cooking Oil',         keywords: ['ground nut oil', 'sunflower oil', 'sesame oil'] },
@@ -175,44 +147,25 @@ export const DESCRIPTION_GROUP_RULES: GroupRule[] = [
   { group: 'Bru Coffee',          keywords: ['bru packets', 'bru sachets', 'bru and'] },
   { group: 'Dishwashing',         keywords: ['dishwashing'] },
 
-  // ── Travel (Trips) ──────────────────────────────────────
-  { group: 'Shirdi Trip',         keywords: ['shirdi'] },
-  { group: 'Tirumala / Tirupati', keywords: ['tirumala', 'tirupati', 'tiruchanur'] },
-  { group: 'Pulivendula',         keywords: ['plvd', 'pulivendula'] },
-  { group: 'Goa Trip',            keywords: ['vasco residency', 'pristine resort', 'goa', 'calangute', 'utorda'] },
-  { group: 'Mysore Trip',         keywords: ['mysore'] },
-
   // ── Temples & Religious ─────────────────────────────────
-  { group: 'Temple Visit',        keywords: ['temple', 'hundi', 'prasadam', 'kanipakam', 'kadiri'] },
+  { group: 'Temple Visit',        keywords: ['temple', 'hundi', 'prasadam'] },
 
   // ── Entertainment ───────────────────────────────────────
   { group: 'Movies & Theatre',    keywords: ['movie ticket', 'theatre', 'cinema', 'at pvr', 'at inox', 'escape room'] },
 
   // ── EV / Bike Service ───────────────────────────────────
   { group: 'Vehicle Service',     keywords: ['bike service', 'ev bike service', 'ev car service', 'car service', 'bike repair', 'car outer wash', 'tyre', 'battery'] },
-  { group: 'Car Insurance',       keywords: ['car insurance', 'super top up'] },
-
-  // ── Chitti / Payments ───────────────────────────────────
-  { group: 'Chitti',              keywords: ['chitti amount'] },
+  { group: 'Car Insurance',       keywords: ['car insurance'] },
 
   // ── Home & Utilities ────────────────────────────────────
   { group: 'Home Improvement',    keywords: ['ac point', 'geyser', 'plumber', 'sink set', 'water purifier', 'vaccum cleaner', 'washing machine'] },
 
   // ── Specific places/restaurants that start with "At" ────
-  { group: 'Chianti Hotel',       keywords: ['chianti hotel'] },
-  { group: 'Neighborhood Store',  keywords: ['at neighborhood'] },
-  { group: 'Ulimella Lake',       keywords: ['ulimella'] },
-  { group: 'TMR Mall Plvd',       keywords: ['tmr mall'] },
-  { group: 'Kalikamba Bakery',    keywords: ['kalikamba'] },
   { group: 'Bakery',              keywords: ['bakery', 'pastries'] },
 
   // ── Alcohol & Drinks ────────────────────────────────────
   { group: 'Drinks',              keywords: ['alcohol', 'red wine', 'budweiser', 'beer', 'coke', 'sprite', 'soda'] },
   { group: 'Dry Fruits',          keywords: ['dry fruits'] },
-
-  // ── Moni Expenses ───────────────────────────────────────
-  { group: 'Moni Expenses',       keywords: ['moni paid', 'moni ordered', 'moni lunch', 'moni expenses', 'for moni', 'dress for moni', 'slippers for moni'] },
-  { group: 'Moni Office',         keywords: ['moni office'] },
 ];
 
 /**
